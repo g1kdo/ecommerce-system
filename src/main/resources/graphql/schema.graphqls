@@ -8,6 +8,12 @@ type Category {
     id: ID!
     name: String!
     description: String
+
+    # Sub-categorisation. Tags live in MongoDB, not in a relational column,
+    # so this exists without a schema change. Batched across the whole
+    # selection like reviewSummary, so a page of categories costs one query
+    # rather than one per row. Empty when the tag store is unreachable.
+    tags: [String!]!
 }
 
 type Product {
@@ -324,6 +330,11 @@ type Query {
     products(filter: ProductFilterInput): ProductPage!
     product(id: ID!): Product!
     categories: [Category!]!
+    # Categories carrying a tag - the query that makes a tag behave as a
+    # sub-category. Unlike a parent column these overlap.
+    categoriesByTag(tag: String!): [Category!]!
+    # Every tag in use, for a filter menu.
+    categoryTags: [String!]!
     category(id: ID!): Category!
 
     # Reviews
@@ -368,6 +379,10 @@ type Mutation {
     createCategory(input: CategoryInput!): Category!
     updateCategory(id: ID!, input: CategoryInput!): Category!
     deleteCategory(id: ID!): Boolean!
+
+    setCategoryTags(id: ID!, tags: [String!]!): [String!]!
+    addCategoryTags(id: ID!, tags: [String!]!): [String!]!
+    removeCategoryTag(id: ID!, tag: String!): [String!]!
 
     createUser(input: UserInput!): User!
     patchUser(id: ID!, input: UserPatchInput!): User!
