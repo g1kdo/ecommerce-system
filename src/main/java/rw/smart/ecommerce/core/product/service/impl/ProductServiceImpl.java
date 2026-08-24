@@ -92,7 +92,6 @@ public class ProductServiceImpl implements ProductService {
         inventory.setQuantity(initialStock);
         inventoryRepository.save(inventory);
 
-        log.debug("Created product {} (sku {}) with stock {}", saved.getId(), saved.getSku(), initialStock);
         return ProductResponse.from(saved, initialStock);
     }
 
