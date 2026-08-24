@@ -266,6 +266,29 @@ input CategoryInput {
     description: String
 }
 
+input UserPatchInput {
+    # Every field optional: send only what changes. Null means "leave alone";
+    # phone is cleared by sending an empty string, since it is the only
+    # nullable column and so the only field with anything to clear to.
+    username: String
+    email: String
+    password: String
+    fullName: String
+    phone: String
+    role: UserRole
+}
+
+input ProfileUpdateInput {
+    # UserPatchInput without role. A customer editing themselves must not be
+    # able to grant one, and leaving the field out of the type is a stronger
+    # guarantee than remembering to check for it.
+    username: String
+    email: String
+    password: String
+    fullName: String
+    phone: String
+}
+
 input UserInput {
     username: String!
     email: String!
@@ -321,6 +344,10 @@ type Query {
     # Administration
     users: [User!]!
     user(id: ID!): User!
+    # The signed-in caller's own account. The only user query that is not ADMIN.
+    me: User!
+    # The customer who placed an order.
+    userByOrder(orderId: ID!): User!
     searchUsers(keyword: String, page: Int = 0, size: Int = 20,
         sortBy: String = "id", direction: String = "ASC"): UserPage!
     searchCategories(keyword: String, page: Int = 0, size: Int = 20,
@@ -343,6 +370,8 @@ type Mutation {
     deleteCategory(id: ID!): Boolean!
 
     createUser(input: UserInput!): User!
+    patchUser(id: ID!, input: UserPatchInput!): User!
+    updateMyProfile(input: ProfileUpdateInput!): User!
     deleteUser(id: ID!): Boolean!
 
     adjustStock(productId: ID!, quantity: Int!): Int!
