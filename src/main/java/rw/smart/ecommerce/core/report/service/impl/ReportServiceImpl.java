@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.report.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
@@ -59,6 +60,7 @@ import java.util.List;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class ReportServiceImpl implements ReportService {
 
     /** Windows are capped so one request cannot group over years of history. */
@@ -74,22 +76,6 @@ public class ReportServiceImpl implements ReportService {
     private final UserRepository userRepository;
     private final CheckoutShortfallRepository shortfallRepository;
     private final PaginationSupport pagination;
-
-    public ReportServiceImpl(OrderRepository orderRepository,
-                             OrderItemRepository orderItemRepository,
-                             CategoryRepository categoryRepository,
-                             ProductRepository productRepository,
-                             UserRepository userRepository,
-                             CheckoutShortfallRepository shortfallRepository,
-                             PaginationSupport pagination) {
-        this.orderRepository = orderRepository;
-        this.orderItemRepository = orderItemRepository;
-        this.categoryRepository = categoryRepository;
-        this.productRepository = productRepository;
-        this.userRepository = userRepository;
-        this.shortfallRepository = shortfallRepository;
-        this.pagination = pagination;
-    }
 
     @Override
     @Cacheable(value = CacheConfig.SALES_REPORTS, key = "'dailySales:' + #from + ':' + #to")

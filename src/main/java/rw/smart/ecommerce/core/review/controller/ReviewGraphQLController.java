@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.review.controller;
 
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.graphql.data.method.annotation.BatchMapping;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -19,13 +20,10 @@ import java.util.Map;
 
 /** GraphQL entry points for reviews, served from the document store. */
 @Controller
+@RequiredArgsConstructor
 public class ReviewGraphQLController {
 
     private final ReviewService reviewService;
-
-    public ReviewGraphQLController(ReviewService reviewService) {
-        this.reviewService = reviewService;
-    }
 
     @QueryMapping
     public List<ReviewResponse> reviewsByProduct(@Argument Long productId,

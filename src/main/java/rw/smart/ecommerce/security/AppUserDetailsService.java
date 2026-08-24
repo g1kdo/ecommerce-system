@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.security;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsPasswordService;
@@ -23,13 +24,10 @@ import rw.smart.ecommerce.core.user.model.User;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class AppUserDetailsService implements UserDetailsService, UserDetailsPasswordService {
 
     private final UserRepository userRepository;
-
-    public AppUserDetailsService(UserRepository userRepository) {
-        this.userRepository = userRepository;
-    }
 
     /**
      * Accepts either the e-mail address or the username.

@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.report.controller;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.graphql.data.method.annotation.QueryMapping;
 import org.springframework.graphql.data.method.annotation.SchemaMapping;
@@ -51,15 +52,11 @@ import java.util.List;
  * fields is through a root that has already refused a non-administrator.
  */
 @Controller
+@RequiredArgsConstructor
 public class ReportGraphQLController {
 
     private final ReportService reportService;
     private final ProductService productService;
-
-    public ReportGraphQLController(ReportService reportService, ProductService productService) {
-        this.reportService = reportService;
-        this.productService = productService;
-    }
 
     // ---------------- Roots ----------------
 

@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.user.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Example;
 import org.springframework.data.domain.ExampleMatcher;
@@ -27,22 +28,13 @@ import java.util.List;
 
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
     private final OrderRepository orderRepository;
     private final PaginationSupport pagination;
     private final PasswordEncoder passwordEncoder;
-
-    public UserServiceImpl(UserRepository userRepository,
-                           OrderRepository orderRepository,
-                           PaginationSupport pagination,
-                           PasswordEncoder passwordEncoder) {
-        this.userRepository = userRepository;
-        this.orderRepository = orderRepository;
-        this.pagination = pagination;
-        this.passwordEncoder = passwordEncoder;
-    }
 
     @Override
     @Transactional

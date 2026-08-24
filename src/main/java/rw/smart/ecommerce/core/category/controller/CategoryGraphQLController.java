@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.category.controller;
 
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.graphql.data.method.annotation.MutationMapping;
@@ -15,13 +16,10 @@ import java.util.List;
 
 /** GraphQL entry points for categories. */
 @Controller
+@RequiredArgsConstructor
 public class CategoryGraphQLController {
 
     private final CategoryService categoryService;
-
-    public CategoryGraphQLController(CategoryService categoryService) {
-        this.categoryService = categoryService;
-    }
 
     @QueryMapping
     public List<CategoryResponse> categories() {

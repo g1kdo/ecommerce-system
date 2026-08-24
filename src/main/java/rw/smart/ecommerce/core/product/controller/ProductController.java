@@ -3,6 +3,7 @@ package rw.smart.ecommerce.core.product.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -42,15 +43,11 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/v1/products")
 @Tag(name = "Products", description = "Catalogue browsing (public) and product management (admin)")
+@RequiredArgsConstructor
 public class ProductController {
 
     private final ProductService productService;
     private final InventoryService inventoryService;
-
-    public ProductController(ProductService productService, InventoryService inventoryService) {
-        this.productService = productService;
-        this.inventoryService = inventoryService;
-    }
 
     // ---------------- Public catalogue ----------------
 

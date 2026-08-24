@@ -3,6 +3,7 @@ package rw.smart.ecommerce.core.category.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -26,13 +27,10 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/categories")
 @Tag(name = "Categories", description = "Category listing (public) and management (admin)")
+@RequiredArgsConstructor
 public class CategoryController {
 
     private final CategoryService categoryService;
-
-    public CategoryController(CategoryService categoryService) {
-        this.categoryService = categoryService;
-    }
 
     @Operation(summary = "List all categories",
             description = "Served from a 30-minute cache; categories change rarely and are read constantly.")

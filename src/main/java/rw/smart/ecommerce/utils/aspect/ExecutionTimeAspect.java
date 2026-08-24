@@ -5,6 +5,7 @@ import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Pointcut;
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -28,16 +29,13 @@ import java.time.Instant;
 @Slf4j
 @Aspect
 @Component
+@RequiredArgsConstructor
 public class ExecutionTimeAspect {
 
     private final AccessLogService accessLogService;
-    private final long slowThresholdMs;
 
-    public ExecutionTimeAspect(AccessLogService accessLogService,
-                               @Value("${app.monitoring.slow-threshold-ms:500}") long slowThresholdMs) {
-        this.accessLogService = accessLogService;
-        this.slowThresholdMs = slowThresholdMs;
-    }
+    @Value("${app.monitoring.slow-threshold-ms:500}")
+    private final long slowThresholdMs;
 
     /**
      * Every service implementation except the log service itself — advising the

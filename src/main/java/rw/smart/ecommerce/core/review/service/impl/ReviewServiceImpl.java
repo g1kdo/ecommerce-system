@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.review.service.impl;
 
 import com.mongodb.MongoException;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
@@ -36,6 +37,7 @@ import java.util.Map;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class ReviewServiceImpl implements ReviewService {
 
     private static final int MAX_PAGE_SIZE = 100;
@@ -43,14 +45,6 @@ public class ReviewServiceImpl implements ReviewService {
     private final ReviewRepository reviewRepository;
     private final ProductRepository productRepository;
     private final UserRepository userRepository;
-
-    public ReviewServiceImpl(ReviewRepository reviewRepository,
-                             ProductRepository productRepository,
-                             UserRepository userRepository) {
-        this.reviewRepository = reviewRepository;
-        this.productRepository = productRepository;
-        this.userRepository = userRepository;
-    }
 
     @Override
     @CacheEvict(value = CacheConfig.REVIEW_SUMMARIES, key = "#request.productId()")

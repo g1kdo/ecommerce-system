@@ -2,6 +2,7 @@ package rw.smart.ecommerce.core.report.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -41,13 +42,10 @@ import java.util.Map;
 @RequestMapping("/api/v1/reports")
 @PreAuthorize("hasRole('ADMIN')")
 @Tag(name = "Reports", description = "Sales, catalogue and customer reporting (admin only)")
+@RequiredArgsConstructor
 public class ReportController {
 
     private final ReportService reportService;
-
-    public ReportController(ReportService reportService) {
-        this.reportService = reportService;
-    }
 
     @Operation(summary = "Sales per day",
             description = "Order count, revenue and average order value per day. Cancelled orders excluded.")

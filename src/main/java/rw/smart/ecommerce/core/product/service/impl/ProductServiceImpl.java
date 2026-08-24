@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.product.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -40,6 +41,7 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class ProductServiceImpl implements ProductService {
 
     /** Anything at or below this many units is treated as needing a reorder. */
@@ -51,20 +53,6 @@ public class ProductServiceImpl implements ProductService {
     private final OrderItemRepository orderItemRepository;
     private final ReviewRepository reviewRepository;
     private final PaginationSupport pagination;
-
-    public ProductServiceImpl(ProductRepository productRepository,
-                              CategoryRepository categoryRepository,
-                              InventoryRepository inventoryRepository,
-                              OrderItemRepository orderItemRepository,
-                              ReviewRepository reviewRepository,
-                              PaginationSupport pagination) {
-        this.productRepository = productRepository;
-        this.categoryRepository = categoryRepository;
-        this.inventoryRepository = inventoryRepository;
-        this.orderItemRepository = orderItemRepository;
-        this.reviewRepository = reviewRepository;
-        this.pagination = pagination;
-    }
 
     @Override
     // A new product changes the catalogue-shaped reports (category summary,
