@@ -139,7 +139,8 @@ src/main/java/rw/smart/ecommerce/
     ├── response/              -- StandardResponse, PageResponse
     ├── exceptions/            -- domain exceptions + handler/
     ├── pagination/            -- PaginationSupport (sort whitelist)
-    ├── aspect/                -- ExecutionTimeAspect
+    ├── aspect/                -- ExecutionTimeAspect (how long) +
+    │                             MethodLoggingAspect (what) + LogSanitizer
     └── BsonValues
 ```
 
@@ -214,8 +215,10 @@ All parameters optional. `sortBy` is checked against a whitelist, so a bad value
 | `GET /api/v1/reports/customers/lapsed` | bought before, not since a date |
 
 The same ground is covered by GraphQL — `orderHistory`, `orders`, `searchUsers`,
-`searchCategories`, `salesReport`, `catalogueReport`, and `relatedProducts` as a field
-on `Product`. See [Reporting is where GraphQL earns its place](#reporting-is-where-graphql-earns-its-place)
+`searchCategories`, `salesReport`, `catalogueReport`, `me`, `userByOrder`,
+`patchUser`, `updateMyProfile`, `categoriesByTag`, `Category.tags` and
+`Product.relatedProducts`. See
+[Reporting is where GraphQL earns its place](#reporting-is-where-graphql-earns-its-place)
 for why the report queries are not merely a mirror of these.
 
 Everything under `/reports` is `ADMIN`, declared once on the controller class rather than
@@ -230,6 +233,73 @@ day after midnight, which is most of it.
 Ranked reports do **not** accept a sort parameter. The ordering is what makes the page
 mean something; re-sorting it would not reorder the rows on the page, it would change
 which rows are on the page.
+
+
+### Account self-service and partial updates
+
+| | |
+|---|---|
+| `GET /api/v1/users/me` | the caller's own account — the only read on `UserController` that is not `ADMIN` |
+| `PATCH /api/v1/users/me` | the caller editing themselves |
+| `PATCH /api/v1/users/{id}` | partial update (admin) |
+| `GET /api/v1/users/by-order/{orderId}` | the customer who placed an order (admin) |
+
+`PATCH` exists because `PUT` demands the whole account back. A client changing one
+phone number had to read the user, resend six fields, and hope nothing changed in
+between — a read-modify-write that silently reverts a concurrent edit.
+
+Null means "leave alone". It cannot also mean "clear", because a record cannot
+distinguish an absent JSON field from an explicit `null`, and the alternatives are a
+wrapper type per field or a raw `Map` with no validation at all. So `phone`, the only
+nullable column, is cleared by sending `""`:
+
+```bash
+curl -X PATCH -u 'you@example.com:...' -H 'Content-Type: application/json' \
+  -d '{"fullName":"New Name","phone":""}' http://localhost:8080/api/v1/users/me
+```
+
+**Self-service cannot grant a role.** `/me` takes `ProfileUpdateRequest`, which is the
+admin's patch record *minus* the `role` field. Checking "may this caller set role?" in
+the service would work right until someone adds a second self-service path and forgets;
+a field absent from the type cannot be set through any path, so escalation is a compile
+error rather than a review comment.
+
+The two `/me` endpoints override the controller's class-level `ADMIN` rule with their
+own `@PreAuthorize`. Spring resolves the most specific annotation and does not combine
+the two — which is what makes this work, and what would be dangerous if it ever resolved
+the other way. `UserEndpointAuthorizationTest` drives real HTTP with real credentials and
+asserts both directions rather than trusting the comment.
+
+### Category tags — sub-categorisation with no schema change
+
+| | |
+|---|---|
+| `GET /api/v1/categories/{id}/tags` | tags on one category |
+| `GET /api/v1/categories/tags` | every tag in use, for a filter menu |
+| `GET /api/v1/categories/by-tag/{tag}` | categories carrying a tag |
+| `PUT` / `POST` / `DELETE .../{id}/tags` | replace, add, remove (admin) |
+
+Tags live in **MongoDB**, not in a relational column, which is what lets this ship
+without touching the schema. That is not a workaround — it is the split the project has
+followed since Phase 2: PostgreSQL owns anything transactional, MongoDB owns anything
+open-ended. A tag list is a few short strings per category, read constantly, written a
+handful of times a year, never part of a transaction. The same description as a review
+summary.
+
+The relational alternatives were a join table — two tables and a migration for data
+nothing joins on — or a `parent_id` column, which buys one strict hierarchy where tags
+give overlapping ones. A category can be both `seasonal` and `clearance`; it cannot have
+two parents.
+
+Reads degrade to "no tags" when the document store is unreachable, so a catalogue
+listing never fails over an optional dependency. Writes do not degrade: an administrator
+told their tags saved has to be able to believe it. The read on the *write* path does not
+degrade either — treating an unreachable store as "no tags here" would turn an add into a
+replace and delete the lot.
+
+Tags are trimmed, lower-cased and de-duplicated on the way in, because "Audio", "audio"
+and " audio" are three sub-categories that look like one, and the reverse lookup would
+find one of them.
 
 ### SKUs are generated, never supplied
 
@@ -338,6 +408,66 @@ admin query or mutation came back as `INTERNAL_ERROR` — "you need to sign in" 
 client as "we crashed", indistinguishable from a genuine fault and impossible to act on.
 It now answers `UNAUTHORIZED`, matching what `GlobalExceptionHandler` had always done on
 the REST side. Both paths have a test.
+
+---
+
+## Cross-cutting concerns
+
+Two aspects and one Lombok setting carry what would otherwise be repeated in every class.
+
+### Logging is an aspect, not a field in every class
+
+`MethodLoggingAspect` logs entry with named arguments, exit with the shape of the result,
+and failures at `WARN`, for the whole service layer. It replaced the `@Slf4j` field and
+the hand-written `log.debug("Deleted category {}", id)` that had accumulated in five
+services — lines that all said the same thing in slightly different words, each one a
+chance to forget or to log something that should not be logged.
+
+It sits alongside `ExecutionTimeAspect` on the same pointcut and answers a different
+question: that one measures **how long** and writes the access-log document, this one
+records **what was asked for**. `@Order` makes the logging outer, so the timing stays a
+measurement of the service rather than of the logging around it.
+
+The logger is resolved per advised class rather than being the aspect's own. A single
+logger would file every line under `MethodLoggingAspect` and make `logging.level`
+all-or-nothing.
+
+**`LogSanitizer` is why this is not four lines.** `UserRequest` is a record, and a
+record's generated `toString` prints every component — so the naive version of this
+aspect writes `password=hunter2` into a file that outlives the process. Arguments named
+like credentials are replaced; records carrying such a component are replaced *whole*
+rather than field by field, because redacting per-component means reimplementing
+`toString` and getting it wrong the day someone adds a field; collections are logged by
+size; everything else is truncated. It errs towards redacting — a missing value is an
+inconvenience, a logged password is an incident.
+
+Nine classes keep `@Slf4j`, deliberately. Six are swallowed-exception warnings, the only
+record that something failed silently — which an aspect cannot produce, because no
+exception propagates. Three are business events at `INFO` (order placed, order cancelled,
+stock shortfall) that would vanish in production, where this package runs at `INFO` and
+the aspect writes at `DEBUG`.
+
+Controllers are not advised. They are thin by design, so advising them doubles every line
+for no new information.
+
+### Constructors are generated
+
+26 classes use `@RequiredArgsConstructor`; 101 lines of "declare the field, repeat it as a
+parameter, assign it" are gone.
+
+`lombok.config` carries `@Value` and `@Qualifier` onto the generated parameters. Without
+that setting Lombok silently drops the annotation, which is worse than a compile error:
+`PaginationSupport` would start with zeros in its page-size fields and fail at the first
+request that omitted `size`, not at startup. `PaginationSupportInjectionTest` asserts the
+injected defaults arrive as 20 and 100, because nothing else in the suite exercises the
+defaults rather than passing sizes explicitly.
+
+Four classes keep hand-written constructors, each for a reason a generated one cannot
+cover: `ReviewRepository` and `AccessLogRepository` *derive* a field from a parameter
+rather than assigning it; `DataSeeder.Seeder` is constructed positionally by a `@Bean`
+method and Lombok orders parameters by field declaration, which differs — and two of its
+arguments are both `SeedPassword`, so a wrong reordering would compile and be wrong;
+`SeedPassword` is a value object with a private constructor and a factory.
 
 ---
 
@@ -619,8 +749,9 @@ logging.level.org.hibernate.SQL_SLOW=WARN
 
 ### What the suite covers
 
-49 tests. All but the seven `SeedPassword` ones need a real PostgreSQL database —
-there is no embedded one on the classpath. Create it once:
+101 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
+database, and `CategoryTagTest` also needs MongoDB — there is no embedded anything on the
+classpath. Create the database once:
 
 ```bash
 createdb -U postgres smart_ecommerce_test_db
@@ -628,38 +759,41 @@ createdb -U postgres smart_ecommerce_test_db
 
 | Suite | Tests | What it proves |
 |---|---:|---|
+| `LogSanitizerTest` | 17 | Arguments named or shaped like credentials never reach a log line |
 | `ReportQueryIntegrationTest` | 14 | Every JPQL **and native** query executes and binds to its projection |
-| `ReportGraphQLTest` | 8 | The GraphQL surface resolves, unselected panels cost nothing, and both authorization paths are refused correctly |
-| `SeedPasswordTest` | 7 | No default password; a configured one is never logged |
+| `CategoryTagTest` | 11 | Tags group categories, and the groups overlap the way a parent column cannot |
+| `UserSelfServiceTest` | 11 | A patch touches only what was sent, and self-service cannot grant a role |
+| `ReportGraphQLTest` | 8 | The GraphQL surface resolves, unselected panels cost nothing, both authorization paths refuse correctly |
+| `SeedPasswordTest` | 7 | No default password ships; a configured one is never logged |
+| `UserEndpointAuthorizationTest` | 7 | The `/me` override opens exactly two endpoints and nothing else, over real HTTP |
 | `OrderTransactionRollbackTest` | 6 | Checkout commits and rolls back as a unit; the shortfall audit survives the rollback |
-| `UserSearchQueryByExampleTest` | 6 | The Example probe matches on username, e-mail or full name, OR'd not AND'd |
+| `UserSearchQueryByExampleTest` | 6 | The Example probe matches on three fields, OR'd not AND'd |
 | `ProductCacheBehaviourTest` | 5 | `@Cacheable`, `@CachePut` and `@CacheEvict` do what they claim |
-| `DataSeederCredentialsTest` | 2 | Seeding into an empty database creates the admin with the configured password, hashed |
+| `MethodLoggingAspectTest` | 3 | The aspect advises the service layer, and a real password reaches no log line |
+| `PaginationSupportInjectionTest` | 3 | `@Value` survives Lombok's generated constructor |
+| `DataSeederCredentialsTest` | 2 | Seeding an empty database creates the admin with the configured password, hashed |
 | `EcommerceApplicationTests` | 1 | The whole context wires up |
 
-Four of these are worth explaining.
+Several of these exist because of a specific way the code could fail quietly.
 
 `OrderTransactionRollbackTest` is deliberately **not** `@Transactional`. That is the
 standard way to write a JPA test, and here it would make every assertion meaningless: the
 service would join the test's transaction, its rollback would become a rollback of the
-test, and the suite would pass whether or not `placeOrder` were transactional at all. So
-the fixtures commit for real and are deleted afterwards.
+test, and the suite would pass whether or not `placeOrder` were transactional at all.
 
 `ReportQueryIntegrationTest` exists because JPQL is parsed when the context starts — a
 typo fails the application at boot and is impossible to miss — while **native SQL is not
 checked until something runs it**. A malformed native query would sit in the repository
-looking healthy until an administrator opened a monthly report. Those 14 tests are how
-the `FILTER`, `date_trunc`, `to_char`, window-function and self-join clauses are verified
-at all.
+looking healthy until an administrator opened a monthly report.
 
-`ReportGraphQLTest` asserts the field-selection claim with Hibernate's statement counter
-rather than by eye, and it clears the caches before counting — the first version of that
-assertion passed for the wrong reason, because both sides were served warm and issued
-zero statements.
+`UserEndpointAuthorizationTest` drives real HTTP because the self-service endpoints work
+by *overriding* a class-level `@PreAuthorize`. If Spring ever resolved that the other way
+round, every admin endpoint on the controller would silently open to any signed-in
+customer.
 
-`DataSeederCredentialsTest` turns seeding back on for one context. The test profile
-disables it so tests own their fixtures, which left the branch that actually creates the
-administrator — and therefore the password rule — unexercised.
+`PaginationSupportInjectionTest` guards a failure with no compile error and no startup
+error: a lost `@Value` gives a page size of zero, which only surfaces at the first request
+that omits `size`.
 
 ### Benchmarks
 
@@ -694,18 +828,21 @@ Recorded rather than hidden:
 
 1. **Ownership is not checked on orders.** `GET /orders?userId=…`,
    `ordersByUser(userId:)` and `orderHistory(userId:)` verify that the caller is signed
-   in, not that the orders are theirs. Needs a check comparing the authenticated principal
-   to the order's owner, with `ADMIN` exempt.
+   in, not that the orders are theirs. `/users/me` shows the shape of the fix — resolve
+   the subject from the principal instead of taking it as a parameter — but the order
+   endpoints have not been moved to it.
 2. **BCrypt runs on every request** (~95 ms). The cost belongs at login; a session or a
-   short-lived token would pay it once. It remains the largest single cost in the system —
-   larger than every Phase 3 wall-time improvement combined.
-3. **No GraphQL depth or complexity limit**, and Phase 3 made this worse rather than
-   better. `salesReport` and `catalogueReport` are types whose fields each run an
-   aggregate, so one document can now ask for every report at once. It is `ADMIN`-only,
-   which bounds who can do it but not what it costs.
+   short-lived token would pay it once. It remains the largest single cost in the system.
+   Note that introducing one would also change the reasoning behind self-service password
+   changes: they currently need no "current password" field because Basic auth already
+   carried and verified it on the same request, which a token would not.
+3. **No GraphQL depth or complexity limit**, and the report types made this worse rather
+   than better: one document can now ask for every panel at once. `ADMIN`-only bounds who
+   can do it, not what it costs.
 4. **`Product.relatedProducts` is not batched.** Selecting it across a catalogue page runs
-   one self-join per product. It is documented as a detail-view field; batching it would
-   mean rewriting the bought-together query to group over a set of anchor products.
+   one self-join per product. `Category.tags` *is* batched; this one is documented as a
+   detail-view field instead, because batching it means rewriting the bought-together
+   query to group over a set of anchor products.
 5. **The Phase 3 indexes are unmeasured.** `migration-phase3.sql` adds eight, chosen from
    what the new queries filter and group on, but they have not been through the
    before/after protocol the Phase 1 study used.
@@ -716,3 +853,8 @@ Recorded rather than hidden:
    Nothing in the repository is a credential any more, but that is enforced by the ignore
    rule rather than by the files being safe. `prod` already reads `${DB_PASSWORD}` from the
    environment; giving `dev` and `test` the same treatment would make the files committable.
+8. **Category tags have no referential integrity.** They are document-store rows keyed by
+   a category id with no foreign key, so deletion is cleaned up explicitly and best effort.
+   A tag document orphaned by a failed cleanup is invisible rather than harmful — the
+   reverse lookup reads categories from PostgreSQL and simply finds nothing for that id —
+   but nothing sweeps them up either.
