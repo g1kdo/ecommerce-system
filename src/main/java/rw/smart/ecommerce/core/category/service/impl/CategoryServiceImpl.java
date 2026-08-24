@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.category.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.Caching;
@@ -13,6 +14,7 @@ import rw.smart.ecommerce.core.category.model.Category;
 import rw.smart.ecommerce.core.category.dto.CategoryRequest;
 import rw.smart.ecommerce.core.category.dto.CategoryResponse;
 import rw.smart.ecommerce.core.category.dao.CategoryRepository;
+import rw.smart.ecommerce.core.category.dao.CategoryTagRepository;
 import rw.smart.ecommerce.core.category.service.CategoryService;
 import rw.smart.ecommerce.utils.exceptions.DuplicateResourceException;
 import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
@@ -21,11 +23,13 @@ import rw.smart.ecommerce.utils.response.PageResponse;
 
 import java.util.List;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CategoryServiceImpl implements CategoryService {
 
     private final CategoryRepository categoryRepository;
+    private final CategoryTagRepository tagRepository;
     private final PaginationSupport pagination;
 
     @Override
@@ -125,5 +129,15 @@ public class CategoryServiceImpl implements CategoryService {
                     "Cannot delete category '" + category.getName() + "': " + productCount + " product(s) still use it.");
 
         categoryRepository.delete(category);
+
+        // Tag documents have no foreign key to cascade from, so they are removed
+        // explicitly - the same shape as ProductServiceImpl removing review
+        // documents. A tag store failure must not roll back a relational delete
+        // that has already succeeded, so this is best effort and says so.
+        try {
+            tagRepository.deleteByCategoryId(id);
+        } catch (RuntimeException e) {
+            log.warn("Category {} was deleted but its tag document could not be removed: {}", id, e.getMessage());
+        }
     }
 }
