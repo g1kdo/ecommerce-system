@@ -1,7 +1,6 @@
 package rw.smart.ecommerce.core.category.service.impl;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.Caching;
@@ -22,7 +21,6 @@ import rw.smart.ecommerce.utils.response.PageResponse;
 
 import java.util.List;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CategoryServiceImpl implements CategoryService {
@@ -127,6 +125,5 @@ public class CategoryServiceImpl implements CategoryService {
                     "Cannot delete category '" + category.getName() + "': " + productCount + " product(s) still use it.");
 
         categoryRepository.delete(category);
-        log.debug("Deleted category {}", id);
     }
 }

@@ -1,7 +1,6 @@
 package rw.smart.ecommerce.core.inventory.service.impl;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
@@ -16,7 +15,6 @@ import rw.smart.ecommerce.utils.exceptions.InsufficientStockException;
 import rw.smart.ecommerce.utils.exceptions.InvalidInputException;
 import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class InventoryServiceImpl implements InventoryService {
@@ -56,7 +54,6 @@ public class InventoryServiceImpl implements InventoryService {
         inventory.setQuantity(quantity);
         inventoryRepository.save(inventory);
 
-        log.debug("Stock for product {} set to {}", productId, quantity);
         return quantity;
     }
 

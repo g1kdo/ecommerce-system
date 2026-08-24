@@ -1,7 +1,6 @@
 package rw.smart.ecommerce.core.user.service.impl;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Example;
 import org.springframework.data.domain.ExampleMatcher;
 import org.springframework.data.domain.Page;
@@ -26,7 +25,6 @@ import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
 import java.util.List;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class UserServiceImpl implements UserService {
@@ -54,7 +52,6 @@ public class UserServiceImpl implements UserService {
         user.setRole(request.role());
 
         User saved = userRepository.save(user);
-        log.debug("Created user {} ({})", saved.getId(), saved.getEmail());
         return UserResponse.from(saved);
     }
 

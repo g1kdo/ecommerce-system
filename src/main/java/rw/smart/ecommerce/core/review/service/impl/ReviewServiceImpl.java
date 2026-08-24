@@ -2,7 +2,6 @@ package rw.smart.ecommerce.core.review.service.impl;
 
 import com.mongodb.MongoException;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
@@ -35,7 +34,6 @@ import java.util.Map;
  * the document write is outside any transaction, which is exactly why the
  * validation happens first and the failure mode is reported explicitly.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ReviewServiceImpl implements ReviewService {
@@ -136,6 +134,5 @@ public class ReviewServiceImpl implements ReviewService {
         if (!reviewRepository.deleteById(id))
             throw new ResourceNotFoundException("Review not found with id " + id);
 
-        log.debug("Deleted review document {}", id);
     }
 }

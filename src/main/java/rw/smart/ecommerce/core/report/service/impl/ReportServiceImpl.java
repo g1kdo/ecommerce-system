@@ -1,7 +1,6 @@
 package rw.smart.ecommerce.core.report.service.impl;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,7 +57,6 @@ import java.util.List;
  * argument does not just return the wrong report, it returns another
  * administrator's window silently.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ReportServiceImpl implements ReportService {
