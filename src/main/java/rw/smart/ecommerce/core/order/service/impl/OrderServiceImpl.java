@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.order.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -38,6 +39,7 @@ import java.util.Set;
 
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class OrderServiceImpl implements OrderService {
 
     /**
@@ -64,20 +66,6 @@ public class OrderServiceImpl implements OrderService {
     private final InventoryRepository inventoryRepository;
     private final CheckoutAuditService checkoutAudit;
     private final PaginationSupport pagination;
-
-    public OrderServiceImpl(OrderRepository orderRepository,
-                            UserRepository userRepository,
-                            ProductRepository productRepository,
-                            InventoryRepository inventoryRepository,
-                            CheckoutAuditService checkoutAudit,
-                            PaginationSupport pagination) {
-        this.orderRepository = orderRepository;
-        this.userRepository = userRepository;
-        this.productRepository = productRepository;
-        this.inventoryRepository = inventoryRepository;
-        this.checkoutAudit = checkoutAudit;
-        this.pagination = pagination;
-    }
 
     /**
      * The one place in the system that genuinely needs ACID guarantees: pricing

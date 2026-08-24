@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.audit.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -36,13 +37,10 @@ import rw.smart.ecommerce.core.audit.service.CheckoutAuditService;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class CheckoutAuditServiceImpl implements CheckoutAuditService {
 
     private final CheckoutShortfallRepository shortfallRepository;
-
-    public CheckoutAuditServiceImpl(CheckoutShortfallRepository shortfallRepository) {
-        this.shortfallRepository = shortfallRepository;
-    }
 
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)

@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.log.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -18,15 +19,12 @@ import java.util.List;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class AccessLogServiceImpl implements AccessLogService {
 
     private static final int MAX_LIMIT = 500;
 
     private final AccessLogRepository accessLogRepository;
-
-    public AccessLogServiceImpl(AccessLogRepository accessLogRepository) {
-        this.accessLogRepository = accessLogRepository;
-    }
 
     /**
      * Runs off the request thread. The aspect fires on every service call, and

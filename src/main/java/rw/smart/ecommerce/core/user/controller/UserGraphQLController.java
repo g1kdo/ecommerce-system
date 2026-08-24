@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.user.controller;
 
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.graphql.data.method.annotation.MutationMapping;
@@ -15,13 +16,10 @@ import java.util.List;
 
 /** GraphQL entry points for user administration. */
 @Controller
+@RequiredArgsConstructor
 public class UserGraphQLController {
 
     private final UserService userService;
-
-    public UserGraphQLController(UserService userService) {
-        this.userService = userService;
-    }
 
     @PreAuthorize("hasRole('ADMIN')")
     @QueryMapping

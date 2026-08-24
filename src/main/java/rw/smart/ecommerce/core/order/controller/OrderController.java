@@ -3,6 +3,7 @@ package rw.smart.ecommerce.core.order.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -27,13 +28,10 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/orders")
 @Tag(name = "Orders", description = "Checkout and order history (customer), oversight and status transitions (admin)")
+@RequiredArgsConstructor
 public class OrderController {
 
     private final OrderService orderService;
-
-    public OrderController(OrderService orderService) {
-        this.orderService = orderService;
-    }
 
     @Operation(summary = "Place an order",
             description = """

@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.utils.pagination;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -18,6 +19,7 @@ import java.util.Set;
  * the honest answer is a 400.
  */
 @Component
+@RequiredArgsConstructor
 public class PaginationSupport {
 
     private static final Set<String> SORTABLE_PRODUCT_FIELDS = Set.of("id", "name", "price", "createdAt", "sku");
@@ -25,15 +27,11 @@ public class PaginationSupport {
     private static final Set<String> SORTABLE_ORDER_FIELDS = Set.of("id", "orderDate", "totalAmount", "status");
     private static final Set<String> SORTABLE_CATEGORY_FIELDS = Set.of("id", "name");
 
+    @Value("${app.pagination.default-page-size:20}")
     private final int defaultPageSize;
-    private final int maxPageSize;
 
-    public PaginationSupport(
-            @Value("${app.pagination.default-page-size:20}") int defaultPageSize,
-            @Value("${app.pagination.max-page-size:100}") int maxPageSize) {
-        this.defaultPageSize = defaultPageSize;
-        this.maxPageSize = maxPageSize;
-    }
+    @Value("${app.pagination.max-page-size:100}")
+    private final int maxPageSize;
 
     public Pageable forProducts(Integer page, Integer size, String sortBy, String direction) {
         return build(page, size, sortBy, direction, SORTABLE_PRODUCT_FIELDS, "id");

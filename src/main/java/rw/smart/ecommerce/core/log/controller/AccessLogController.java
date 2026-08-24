@@ -2,6 +2,7 @@ package rw.smart.ecommerce.core.log.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,13 +24,10 @@ import java.util.List;
 @RequestMapping("/api/v1/logs")
 @PreAuthorize("hasRole('ADMIN')")
 @Tag(name = "Access logs", description = "Service-method execution monitoring (admin only)")
+@RequiredArgsConstructor
 public class AccessLogController {
 
     private final AccessLogService accessLogService;
-
-    public AccessLogController(AccessLogService accessLogService) {
-        this.accessLogService = accessLogService;
-    }
 
     @Operation(summary = "Get the most recent access logs (Admin only)",
             description = "Newest first. `limit` defaults to 50 and is capped at 500.")

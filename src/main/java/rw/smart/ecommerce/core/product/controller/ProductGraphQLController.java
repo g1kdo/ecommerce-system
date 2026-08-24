@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.product.controller;
 
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.graphql.data.method.annotation.MutationMapping;
@@ -31,15 +32,11 @@ import java.util.List;
  * competing error channels.
  */
 @Controller
+@RequiredArgsConstructor
 public class ProductGraphQLController {
 
     private final ProductService productService;
     private final InventoryService inventoryService;
-
-    public ProductGraphQLController(ProductService productService, InventoryService inventoryService) {
-        this.productService = productService;
-        this.inventoryService = inventoryService;
-    }
 
     @QueryMapping
     public PageResponse<ProductResponse> products(@Argument ProductFilterInput filter) {

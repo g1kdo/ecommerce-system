@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.category.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
@@ -23,15 +24,11 @@ import java.util.List;
 
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class CategoryServiceImpl implements CategoryService {
 
     private final CategoryRepository categoryRepository;
     private final PaginationSupport pagination;
-
-    public CategoryServiceImpl(CategoryRepository categoryRepository, PaginationSupport pagination) {
-        this.categoryRepository = categoryRepository;
-        this.pagination = pagination;
-    }
 
     @Override
     @Caching(evict = {

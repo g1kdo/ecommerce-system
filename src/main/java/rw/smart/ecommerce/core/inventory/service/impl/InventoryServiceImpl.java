@@ -1,5 +1,6 @@
 package rw.smart.ecommerce.core.inventory.service.impl;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Caching;
@@ -17,15 +18,11 @@ import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class InventoryServiceImpl implements InventoryService {
 
     private final InventoryRepository inventoryRepository;
     private final ProductRepository productRepository;
-
-    public InventoryServiceImpl(InventoryRepository inventoryRepository, ProductRepository productRepository) {
-        this.inventoryRepository = inventoryRepository;
-        this.productRepository = productRepository;
-    }
 
     @Override
     @Transactional(readOnly = true)

@@ -3,6 +3,7 @@ package rw.smart.ecommerce.core.review.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -30,13 +31,10 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1")
 @Tag(name = "Reviews", description = "Product reviews and rating summaries, stored as documents")
+@RequiredArgsConstructor
 public class ReviewController {
 
     private final ReviewService reviewService;
-
-    public ReviewController(ReviewService reviewService) {
-        this.reviewService = reviewService;
-    }
 
     @Operation(summary = "List the reviews for a product",
             description = "Newest first, paginated with `page` and `size` (capped at 100).")

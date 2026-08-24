@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.order.controller;
 
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.graphql.data.method.annotation.MutationMapping;
@@ -20,13 +21,10 @@ import java.util.List;
  * in a single request.
  */
 @Controller
+@RequiredArgsConstructor
 public class OrderGraphQLController {
 
     private final OrderService orderService;
-
-    public OrderGraphQLController(OrderService orderService) {
-        this.orderService = orderService;
-    }
 
     /*
      * These two queries carry their own authorisation and must keep it.
