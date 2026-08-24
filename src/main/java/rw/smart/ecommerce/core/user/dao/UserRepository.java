@@ -43,6 +43,18 @@ public interface UserRepository extends JpaRepository<User, Long> {
      * UserServiceImpl.search, including where Query by Example was rejected.
      */
 
+    /**
+     * The customer behind an order.
+     *
+     * Driven from {@code Order} so it is one statement: the caller has an order
+     * id, and going the other way would mean loading the order, reading its user
+     * id, and looking that up separately. Returns empty when the order does not
+     * exist, which the service reports as a missing order rather than a missing
+     * user — the caller asked about an order.
+     */
+    @Query("SELECT o.user FROM Order o WHERE o.id = :orderId")
+    Optional<User> findByOrderId(Long orderId);
+
     long countByRole(UserRole role);
 
     /** New sign-ups for the registrations report. */

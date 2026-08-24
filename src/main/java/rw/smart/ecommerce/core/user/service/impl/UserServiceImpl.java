@@ -15,12 +15,15 @@ import rw.smart.ecommerce.config.CacheConfig;
 import rw.smart.ecommerce.utils.pagination.PaginationSupport;
 import rw.smart.ecommerce.core.user.model.User;
 import rw.smart.ecommerce.utils.response.PageResponse;
+import rw.smart.ecommerce.core.user.dto.ProfileUpdateRequest;
+import rw.smart.ecommerce.core.user.dto.UserPatchRequest;
 import rw.smart.ecommerce.core.user.dto.UserRequest;
 import rw.smart.ecommerce.core.user.dto.UserResponse;
 import rw.smart.ecommerce.core.order.dao.OrderRepository;
 import rw.smart.ecommerce.core.user.dao.UserRepository;
 import rw.smart.ecommerce.core.user.service.UserService;
 import rw.smart.ecommerce.utils.exceptions.DuplicateResourceException;
+import rw.smart.ecommerce.utils.exceptions.InvalidInputException;
 import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
 import java.util.List;
@@ -184,6 +187,114 @@ public class UserServiceImpl implements UserService {
                 .withIgnorePaths("id", "passwordHash", "phone", "role", "createdAt");
 
         return Example.of(probe, matcher);
+    }
+
+    /**
+     * Partial update. Only the fields the caller sent are touched; the rest keep
+     * whatever they had.
+     */
+    @Override
+    @CachePut(value = CacheConfig.PROFILES, key = "#id")
+    @Transactional
+    public UserResponse patch(Long id, UserPatchRequest request) {
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> ResourceNotFoundException.of("User", id));
+
+        return applyPatch(user, request);
+    }
+
+    /**
+     * Not cached, deliberately, even though {@link #findById(Long)} is.
+     *
+     * A second cache entry keyed by login would hold the same account under a
+     * different key, and every eviction in this class is by id — so deleting or
+     * patching a user would leave the login-keyed copy behind, and the caller
+     * whose account had just been deleted would keep seeing it until the TTL
+     * expired. One entity cached under one key, or the invalidation rules stop
+     * being checkable.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public UserResponse findByLogin(String login) {
+        return UserResponse.from(requireByLogin(login));
+    }
+
+    /**
+     * Self-service update.
+     *
+     * The key is taken from the result rather than an argument, because the
+     * caller is identified by a login and the cache is keyed by id — the id is
+     * not known until the account has been loaded.
+     *
+     * This does not delegate to {@link #patch(Long, UserPatchRequest)}. Calling
+     * it would be a self-invocation: the call would go straight to the method
+     * rather than through the proxy, and the {@code @CachePut} on it would
+     * silently not run, leaving a stale profile cached under the user's id. Both
+     * public methods carry their own annotation and share the private helper
+     * below instead.
+     */
+    @Override
+    @CachePut(value = CacheConfig.PROFILES, key = "#result.id()")
+    @Transactional
+    public UserResponse updateOwnProfile(String login, ProfileUpdateRequest request) {
+        return applyPatch(requireByLogin(login), request.asPatch());
+    }
+
+    /**
+     * The 404 names the order, not the user. The caller asked about an order id;
+     * telling them "user not found" would send them looking in the wrong place,
+     * and every order in this schema has a user because the column is NOT NULL.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public UserResponse findByOrderId(Long orderId) {
+        return userRepository.findByOrderId(orderId)
+                .map(UserResponse::from)
+                .orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
+    }
+
+    /**
+     * Applies the non-null fields of a patch to a loaded account.
+     *
+     * Uniqueness is re-checked only when a value actually changed, so resending
+     * the e-mail the account already has is not a conflict with itself — the same
+     * rule {@code update} follows.
+     */
+    private UserResponse applyPatch(User user, UserPatchRequest request) {
+        if (request.isEmpty())
+            throw new InvalidInputException(
+                    "No fields to update. Send at least one of: username, email, password, fullName, phone, role.");
+
+        if (request.username() != null && !request.username().equalsIgnoreCase(user.getUsername())) {
+            if (userRepository.existsByUsernameIgnoreCase(request.username()))
+                throw new DuplicateResourceException("Username already taken: " + request.username());
+            user.setUsername(request.username());
+        }
+
+        if (request.email() != null && !request.email().equalsIgnoreCase(user.getEmail())) {
+            if (userRepository.existsByEmailIgnoreCase(request.email()))
+                throw new DuplicateResourceException("Email already registered: " + request.email());
+            user.setEmail(request.email());
+        }
+
+        if (request.fullName() != null) user.setFullName(request.fullName());
+        if (request.role() != null) user.setRole(request.role());
+        if (request.password() != null) user.setPasswordHash(hash(request.password()));
+
+        // The one nullable column, and therefore the one field with something to
+        // clear to. An empty string is how a caller says "remove it", since an
+        // omitted field already means "leave it alone".
+        if (request.phone() != null) user.setPhone(request.phone().isBlank() ? null : request.phone());
+
+        return UserResponse.from(userRepository.save(user));
+    }
+
+    /** Accepts an e-mail or a username, matching how sign-in resolves a caller. */
+    private User requireByLogin(String login) {
+        return userRepository.findByEmailIgnoreCase(login)
+                .or(() -> userRepository.findByUsernameIgnoreCase(login))
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "No account matches the signed-in principal: " + login));
     }
 
     @Override

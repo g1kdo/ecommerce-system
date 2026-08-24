@@ -4,9 +4,12 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.graphql.data.method.annotation.MutationMapping;
 import org.springframework.graphql.data.method.annotation.QueryMapping;
 import org.springframework.stereotype.Controller;
+import rw.smart.ecommerce.core.user.dto.ProfileUpdateRequest;
+import rw.smart.ecommerce.core.user.dto.UserPatchRequest;
 import rw.smart.ecommerce.core.user.dto.UserRequest;
 import rw.smart.ecommerce.core.user.dto.UserResponse;
 import rw.smart.ecommerce.core.user.service.UserService;
@@ -53,6 +56,40 @@ public class UserGraphQLController {
     @MutationMapping
     public UserResponse createUser(@Argument @Valid UserRequest input) {
         return userService.create(input);
+    }
+
+    /**
+     * The only user query here that is not ADMIN.
+     *
+     * GraphQL has no URL rules to fall back on, so "authenticated, and you get
+     * yourself" has to be stated on the method. The caller cannot pass an id:
+     * the account is resolved from the principal, which is what makes it
+     * impossible to ask for somebody else's.
+     */
+    @PreAuthorize("isAuthenticated()")
+    @QueryMapping
+    public UserResponse me(Authentication authentication) {
+        return userService.findByLogin(authentication.getName());
+    }
+
+    @PreAuthorize("hasRole('ADMIN')")
+    @QueryMapping
+    public UserResponse userByOrder(@Argument Long orderId) {
+        return userService.findByOrderId(orderId);
+    }
+
+    @PreAuthorize("hasRole('ADMIN')")
+    @MutationMapping
+    public UserResponse patchUser(@Argument Long id, @Argument @Valid UserPatchRequest input) {
+        return userService.patch(id, input);
+    }
+
+    @PreAuthorize("isAuthenticated()")
+    @MutationMapping
+    public UserResponse updateMyProfile(Authentication authentication,
+                                        @Argument @Valid ProfileUpdateRequest input) {
+
+        return userService.updateOwnProfile(authentication.getName(), input);
     }
 
     @PreAuthorize("hasRole('ADMIN')")
