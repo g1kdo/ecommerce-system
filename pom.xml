@@ -28,6 +28,7 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<jjwt.version>0.12.6</jjwt.version>
 		<junit.version>6.0.3</junit.version>
 		<mockito.version>5.20.0</mockito.version>
 		<mongodb.version>5.6.5</mongodb.version>
@@ -61,6 +62,34 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-security</artifactId>
+		</dependency>
+		<!-- Google sign-in. The auto-configuration only registers a
+		     ClientRegistrationRepository when client credentials are present, so
+		     adding this does not oblige every deployment to configure Google. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-oauth2-client</artifactId>
+		</dependency>
+		<!-- JWT. Split three ways on purpose: only jjwt-api is compiled against,
+		     while the implementation and the Jackson serialiser are resolved at
+		     runtime. Compiling against the impl is how code ends up depending on
+		     internals that are not part of the published contract. -->
+		<dependency>
+			<groupId>io.jsonwebtoken</groupId>
+			<artifactId>jjwt-api</artifactId>
+			<version>${jjwt.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>io.jsonwebtoken</groupId>
+			<artifactId>jjwt-impl</artifactId>
+			<version>${jjwt.version}</version>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>io.jsonwebtoken</groupId>
+			<artifactId>jjwt-jackson</artifactId>
+			<version>${jjwt.version}</version>
+			<scope>runtime</scope>
 		</dependency>
 		<!-- Spring's cache abstraction; also supplies spring-context-support,
 		     which is where the Caffeine bridge (CaffeineCache) lives. -->
@@ -121,6 +150,13 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- @WithMockUser and the SecurityMockMvcRequestPostProcessors used by the
+		     authorization tests. -->
+		<dependency>
+			<groupId>org.springframework.security</groupId>
+			<artifactId>spring-security-test</artifactId>
 			<scope>test</scope>
 		</dependency>
 		<dependency>
