@@ -59,7 +59,13 @@ public class ReviewController {
     }
 
     @Operation(summary = "Submit a review",
-            description = "One review per user per product; a second attempt is rejected with 409.")
+            description = """
+                    One review per user per product; a second attempt is rejected with 409.
+
+                    The request names its author, so a customer may only submit as
+                    themselves - otherwise anyone could post a review under any account.""")
+    @PreAuthorize("isAuthenticated() and @securityService.isActive(authentication) "
+            + "and @securityService.canActAs(#request.userId(), authentication)")
     @PostMapping("/reviews")
     public ResponseEntity<StandardResponse<ReviewResponse>> create(@Valid @RequestBody ReviewRequest request) {
         ReviewResponse created = reviewService.create(request);
@@ -74,8 +80,12 @@ public class ReviewController {
         return ResponseEntity.ok(StandardResponse.ok("Thanks for the feedback", reviewService.markHelpful(id)));
     }
 
-    @Operation(summary = "Delete a review (Admin only)")
-    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Delete a review",
+            description = "Its author, or staff and administrators acting as moderators.")
+    // Reviews live in the document store and are linked to the users table by
+    // value rather than by a foreign key, so the author id on the document is
+    // the only thing that ties one to its writer.
+    @PreAuthorize("isAuthenticated() and @securityService.canDeleteReview(#id, authentication)")
     @DeleteMapping("/reviews/{id}")
     public ResponseEntity<StandardResponse<Void>> delete(@PathVariable String id) {
         reviewService.delete(id);

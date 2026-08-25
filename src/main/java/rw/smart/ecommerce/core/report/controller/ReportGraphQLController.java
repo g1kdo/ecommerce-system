@@ -60,13 +60,13 @@ public class ReportGraphQLController {
 
     // ---------------- Roots ----------------
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @QueryMapping
     public SalesReport salesReport(@Argument String from, @Argument String to) {
         return new SalesReport(GraphQlDates.parse(from, "from"), GraphQlDates.parse(to, "to"));
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @QueryMapping
     public CatalogueReport catalogueReport() {
         return new CatalogueReport();

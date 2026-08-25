@@ -70,7 +70,10 @@ public class ReviewGraphQLController {
         return byProduct;
     }
 
-    @PreAuthorize("isAuthenticated()")
+    // The input names its author, so isAuthenticated() alone would let any
+    // signed-in caller post under any account.
+    @PreAuthorize("isAuthenticated() and @securityService.isActive(authentication) "
+            + "and @securityService.canActAs(#input.userId(), authentication)")
     @MutationMapping
     public ReviewResponse addReview(@Argument @Valid ReviewRequest input) {
         return reviewService.create(input);
@@ -82,7 +85,7 @@ public class ReviewGraphQLController {
         return reviewService.markHelpful(id);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.canDeleteReview(#id, authentication)")
     @MutationMapping
     public boolean deleteReview(@Argument String id) {
         reviewService.delete(id);

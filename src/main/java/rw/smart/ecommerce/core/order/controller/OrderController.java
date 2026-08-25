@@ -37,7 +37,16 @@ public class OrderController {
             description = """
                     Prices the basket, reserves stock and writes the order in a single
                     transaction. Returns 409 if any line exceeds available stock, in which
-                    case no stock is reserved and no order is created.""")
+                    case no stock is reserved and no order is created.
+
+                    A customer may only place an order in their own name. Staff and
+                    administrators may order on a customer's behalf, which is what a phone
+                    order is.""")
+    // The request body names the customer. Without this rule any authenticated
+    // caller could place an order in somebody else's name: stock reserved, the
+    // total on their history, and nothing in the request invalid.
+    @PreAuthorize("isAuthenticated() and @securityService.isActive(authentication) "
+            + "and @securityService.canPlaceOrderFor(#request.userId(), authentication)")
     @PostMapping
     public ResponseEntity<StandardResponse<OrderResponse>> placeOrder(@Valid @RequestBody OrderRequest request) {
         OrderResponse order = orderService.placeOrder(request);
@@ -45,13 +54,20 @@ public class OrderController {
                 .body(StandardResponse.created("Order placed successfully", order));
     }
 
-    @Operation(summary = "Get a single order by id")
+    @Operation(summary = "Get a single order by id",
+            description = "The customer who placed it, or staff and administrators.")
+    // Ownership, or operational duty. Without this the order endpoints are an
+    // enumeration: authenticate as anybody, walk the id space, and read every
+    // customer's basket and spend.
+    @PreAuthorize("isAuthenticated() and @securityService.canViewOrder(#id, authentication)")
     @GetMapping("/{id}")
     public ResponseEntity<StandardResponse<OrderResponse>> findById(@PathVariable Long id) {
         return ResponseEntity.ok(StandardResponse.ok("Order retrieved successfully", orderService.findById(id)));
     }
 
-    @Operation(summary = "Get the order history for a user")
+    @Operation(summary = "Get the order history for a user",
+            description = "Your own history, unless you are staff or an administrator.")
+    @PreAuthorize("isAuthenticated() and @securityService.canReadHistoryOf(#userId, authentication)")
     @GetMapping
     public ResponseEntity<StandardResponse<List<OrderResponse>>> findByUser(@RequestParam Long userId) {
         List<OrderResponse> orders = orderService.findByUser(userId);
@@ -63,6 +79,7 @@ public class OrderController {
                     The paginated form of the endpoint above, optionally narrowed to one
                     status. Prefer it: the unpaginated version returns a customer's entire
                     history in one response, which has no upper bound.""")
+    @PreAuthorize("isAuthenticated() and @securityService.canReadHistoryOf(#userId, authentication)")
     @GetMapping("/history")
     public ResponseEntity<StandardResponse<PageResponse<OrderResponse>>> history(
             @RequestParam Long userId,
@@ -78,9 +95,11 @@ public class OrderController {
         return ResponseEntity.ok(StandardResponse.ok("Order history retrieved successfully", orders));
     }
 
-    @Operation(summary = "Get all orders with pagination (Admin only)",
+    @Operation(summary = "Get all orders with pagination (Admin and staff)",
             description = "Optionally filtered by status. Sortable by id, orderDate, totalAmount or status.")
-    @PreAuthorize("hasRole('ADMIN')")
+    // Oversight is operational work, not exclusively administrative: staff
+    // cannot fulfil orders they are not allowed to see.
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @GetMapping("/all")
     public ResponseEntity<StandardResponse<PageResponse<OrderResponse>>> findAll(
             @RequestParam(required = false) OrderStatus status,
@@ -93,12 +112,18 @@ public class OrderController {
         return ResponseEntity.ok(StandardResponse.ok("Orders retrieved successfully", orders));
     }
 
-    @Operation(summary = "Move an order to the next status (Admin only)",
+    @Operation(summary = "Move an order to the next status (Admin and staff)",
             description = """
                     Transitions are validated: PENDING to PAID or CANCELLED, PAID to SHIPPED
                     or CANCELLED, SHIPPED to DELIVERED. DELIVERED and CANCELLED are final.
-                    Cancelling returns the reserved stock.""")
-    @PreAuthorize("hasRole('ADMIN')")
+                    Cancelling returns the reserved stock.
+
+                    Staff may advance an order freely. Cancelling one that has already been
+                    paid for reverses a payment, and above `app.security.abac.
+                    staff-cancellation-limit` that is an administrator's decision - the same
+                    person and the same operation, permitted or refused on a property of the
+                    order rather than of the caller.""")
+    @PreAuthorize("isAuthenticated() and @securityService.canTransitionOrder(#id, #request.status(), authentication)")
     @PatchMapping("/{id}/status")
     public ResponseEntity<StandardResponse<OrderResponse>> updateStatus(
             @PathVariable Long id, @Valid @RequestBody OrderStatusRequest request) {

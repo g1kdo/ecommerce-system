@@ -63,7 +63,12 @@ public class UserController {
         return ResponseEntity.ok(StandardResponse.ok("Users retrieved successfully", results));
     }
 
-    @Operation(summary = "Get a single user by id (Admin only)")
+    @Operation(summary = "Get a single user by id",
+            description = "Administrators, or the account holder themselves.")
+    // Reading your own account by id is the same disclosure as GET /me, so
+    // refusing it would be theatre rather than a boundary. Writing is a
+    // different matter and stays administrative - see the PATCH below.
+    @PreAuthorize("hasRole('ADMIN') or @securityService.isSelf(#id, authentication)")
     @GetMapping("/{id}")
     public ResponseEntity<StandardResponse<UserResponse>> findById(@PathVariable Long id) {
         return ResponseEntity.ok(StandardResponse.ok("User retrieved successfully", userService.findById(id)));
@@ -126,7 +131,11 @@ public class UserController {
             description = """
                     Partial update: send only what changes. Prefer this over PUT, which needs
                     the whole account back and so forces a read-modify-write that can quietly
-                    revert a concurrent edit. Send `"phone": ""` to remove a stored number.""")
+                    revert a concurrent edit. Send `"phone": ""` to remove a stored number.
+
+                    Administrators only, including for your own account: this request has a
+                    `role` field, so allowing self-service here would be a self-promotion
+                    endpoint. Use PATCH /me, which has no such field.""")
     @PatchMapping("/{id}")
     public ResponseEntity<StandardResponse<UserResponse>> patch(
             @PathVariable Long id, @Valid @RequestBody UserPatchRequest request) {

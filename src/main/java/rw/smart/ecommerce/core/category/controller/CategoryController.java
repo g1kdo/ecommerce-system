@@ -48,12 +48,12 @@ public class CategoryController {
         return ResponseEntity.ok(StandardResponse.ok("Category retrieved successfully", categoryService.findById(id)));
     }
 
-    @Operation(summary = "Search categories with pagination (Admin only)",
+    @Operation(summary = "Search categories with pagination (Admin and staff)",
             description = """
                     `keyword` matches the category name. Sortable by id or name. This is the
                     management view; the public listing above returns every category from a
                     single cached call and is the one a storefront should use.""")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @GetMapping("/search")
     public ResponseEntity<StandardResponse<PageResponse<CategoryResponse>>> search(
             @RequestParam(required = false) String keyword,
@@ -66,8 +66,8 @@ public class CategoryController {
         return ResponseEntity.ok(StandardResponse.ok("Categories retrieved successfully", results));
     }
 
-    @Operation(summary = "Create a category (Admin only)")
-    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Create a category (Admin and staff)")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PostMapping
     public ResponseEntity<StandardResponse<CategoryResponse>> create(@Valid @RequestBody CategoryRequest request) {
         CategoryResponse created = categoryService.create(request);
@@ -75,8 +75,8 @@ public class CategoryController {
                 .body(StandardResponse.created("Category created successfully", created));
     }
 
-    @Operation(summary = "Update a category (Admin only)")
-    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Update a category (Admin and staff)")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PutMapping("/{id}")
     public ResponseEntity<StandardResponse<CategoryResponse>> update(
             @PathVariable Long id, @Valid @RequestBody CategoryRequest request) {
@@ -124,9 +124,9 @@ public class CategoryController {
         return ResponseEntity.ok(StandardResponse.ok(message, categories));
     }
 
-    @Operation(summary = "Replace a category's tags (Admin only)",
+    @Operation(summary = "Replace a category's tags (Admin and staff)",
             description = "Values are trimmed, lower-cased and de-duplicated. An empty list clears them.")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PutMapping("/{id}/tags")
     public ResponseEntity<StandardResponse<List<String>>> replaceTags(
             @PathVariable Long id, @RequestBody List<String> tags) {
@@ -135,9 +135,9 @@ public class CategoryController {
                 StandardResponse.ok("Tags updated successfully", categoryTagService.replaceTags(id, tags)));
     }
 
-    @Operation(summary = "Add tags to a category (Admin only)",
+    @Operation(summary = "Add tags to a category (Admin and staff)",
             description = "Leaves existing tags in place; adding one that is already there changes nothing.")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PostMapping("/{id}/tags")
     public ResponseEntity<StandardResponse<List<String>>> addTags(
             @PathVariable Long id, @RequestBody List<String> tags) {
@@ -146,9 +146,9 @@ public class CategoryController {
                 StandardResponse.ok("Tags added successfully", categoryTagService.addTags(id, tags)));
     }
 
-    @Operation(summary = "Remove one tag from a category (Admin only)",
+    @Operation(summary = "Remove one tag from a category (Admin and staff)",
             description = "Not an error when the category never had it.")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @DeleteMapping("/{id}/tags/{tag}")
     public ResponseEntity<StandardResponse<List<String>>> removeTag(
             @PathVariable Long id, @PathVariable String tag) {

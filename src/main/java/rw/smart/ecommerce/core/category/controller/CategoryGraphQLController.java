@@ -41,7 +41,7 @@ public class CategoryGraphQLController {
      * it serves storefront navigation from one cached call, and paging it would
      * defeat that.
      */
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @QueryMapping
     public PageResponse<CategoryResponse> searchCategories(@Argument String keyword,
                                                            @Argument Integer page,
@@ -52,13 +52,13 @@ public class CategoryGraphQLController {
         return categoryService.search(keyword, page, size, sortBy, direction);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public CategoryResponse createCategory(@Argument @Valid CategoryRequest input) {
         return categoryService.create(input);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public CategoryResponse updateCategory(@Argument Long id, @Argument @Valid CategoryRequest input) {
         return categoryService.update(id, input);
@@ -104,19 +104,19 @@ public class CategoryGraphQLController {
         return categoryTagService.findAllTags();
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public List<String> setCategoryTags(@Argument Long id, @Argument List<String> tags) {
         return categoryTagService.replaceTags(id, tags);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public List<String> addCategoryTags(@Argument Long id, @Argument List<String> tags) {
         return categoryTagService.addTags(id, tags);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public List<String> removeCategoryTag(@Argument Long id, @Argument String tag) {
         return categoryTagService.removeTag(id, tag);

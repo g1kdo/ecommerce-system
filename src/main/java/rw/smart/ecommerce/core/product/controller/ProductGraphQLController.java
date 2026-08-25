@@ -73,13 +73,13 @@ public class ProductGraphQLController {
         return productService.findRelated(product.id(), limit);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public ProductResponse createProduct(@Argument @Valid ProductRequest input) {
         return productService.create(input);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public ProductResponse updateProduct(@Argument Long id, @Argument @Valid ProductRequest input) {
         return productService.update(id, input);
@@ -92,7 +92,7 @@ public class ProductGraphQLController {
         return true;
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @MutationMapping
     public int adjustStock(@Argument Long productId, @Argument int quantity) {
         return inventoryService.setStock(productId, quantity);

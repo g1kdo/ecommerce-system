@@ -37,13 +37,22 @@ public class OrderGraphQLController {
      * REST endpoint correctly answered 401.
      */
 
-    @PreAuthorize("isAuthenticated()")
+    /*
+     * isAuthenticated() was the Phase 3 rule and it is not enough. It answers
+     * "is this somebody" when the question is "is this their order" — any
+     * signed-in customer could pass a stranger's userId and read their whole
+     * history. The ABAC rules below are the same ones the REST controller
+     * applies, called from the same bean, so the two surfaces cannot drift
+     * apart.
+     */
+
+    @PreAuthorize("isAuthenticated() and @securityService.canReadHistoryOf(#userId, authentication)")
     @QueryMapping
     public List<OrderResponse> ordersByUser(@Argument Long userId) {
         return orderService.findByUser(userId);
     }
 
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("isAuthenticated() and @securityService.canViewOrder(#id, authentication)")
     @QueryMapping
     public OrderResponse order(@Argument Long id) {
         return orderService.findById(id);
@@ -53,7 +62,7 @@ public class OrderGraphQLController {
      * The paginated history. Prefer it over {@code ordersByUser}, which returns a
      * customer's entire history in one response and has no upper bound.
      */
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("isAuthenticated() and @securityService.canReadHistoryOf(#userId, authentication)")
     @QueryMapping
     public PageResponse<OrderResponse> orderHistory(@Argument Long userId,
                                                     @Argument OrderStatus status,
@@ -65,8 +74,8 @@ public class OrderGraphQLController {
         return orderService.findByUser(userId, status, page, size, sortBy, direction);
     }
 
-    /** Every order, for oversight. ADMIN, matching GET /api/v1/orders/all. */
-    @PreAuthorize("hasRole('ADMIN')")
+    /** Every order, for oversight. Matches GET /api/v1/orders/all. */
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @QueryMapping
     public PageResponse<OrderResponse> orders(@Argument OrderStatus status,
                                               @Argument Integer page,
@@ -77,13 +86,14 @@ public class OrderGraphQLController {
         return orderService.findAll(status, page, size, sortBy, direction);
     }
 
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("isAuthenticated() and @securityService.isActive(authentication) "
+            + "and @securityService.canPlaceOrderFor(#input.userId(), authentication)")
     @MutationMapping
     public OrderResponse placeOrder(@Argument @Valid OrderRequest input) {
         return orderService.placeOrder(input);
     }
 
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.canTransitionOrder(#id, #status, authentication)")
     @MutationMapping
     public OrderResponse updateOrderStatus(@Argument Long id, @Argument OrderStatus status) {
         return orderService.updateStatus(id, status);
