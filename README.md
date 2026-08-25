@@ -121,12 +121,21 @@ src/main/java/rw/smart/ecommerce/
 │   ├── OpenApiConfig          -- document metadata + basicAuth scheme
 │   └── DataSeeder             -- sample data + bootstrap admin (non-prod only)
 ├── security/                  -- one concern, one package
-│   ├── SecurityConfig         -- filter chain, @EnableMethodSecurity, PasswordEncoder
+│   ├── SecurityConfig         -- three filter chains, method security, PasswordEncoder
 │   ├── AppUserDetailsService  -- users table -> Spring Security, + hash upgrade
+│   ├── AppUserPrincipal       -- carries the account id, so ownership needs no lookup
+│   ├── CorsSettings           -- app.cors.* binding
 │   ├── LegacySha256PasswordEncoder
 │   ├── RestAuthenticationEntryPoint   -- 401 as JSON, no browser popup
-│   └── RestAccessDeniedHandler        -- 403 as JSON
-├── core/<feature>/            -- user, category, product, inventory, order,
+│   ├── RestAccessDeniedHandler        -- 403 as JSON
+│   ├── jwt/                   -- JwtTokenProvider, JwtAuthenticationFilter,
+│   │                             TokenBlacklistService (jti -> expiry), JwtProperties
+│   ├── abac/                  -- SecurityService (the @PreAuthorize target) + AbacProperties
+│   ├── oauth2/                -- CustomOAuth2UserService, success/failure handlers,
+│   │                             OAuth2SecurityConfig (conditional chain)
+│   └── audit/                 -- SecurityEvent + Mongo repository, publisher, writer,
+│                                 listener, ADMIN read endpoint
+├── core/<feature>/            -- auth, user, category, product, inventory, order,
 │                                 review, log, audit, report
 │   ├── model/                 -- JPA entities (or Mongo documents for review/log)
 │   ├── enums/                 -- plain constant lists
@@ -155,18 +164,23 @@ permission differs.
 ### Personas are separated by role, not by URL
 
 ```java
-@GetMapping                                  // public
+@GetMapping                                                       // public
 public ... browse(...) { }
 
-@Operation(summary = "Create a product (Admin only)")
-@PreAuthorize("hasRole('ADMIN')")            // admin
-@PostMapping
+@PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
+@PostMapping                                                      // admin or staff
 public ... create(@Valid @RequestBody ProductRequest request) { }
+
+@PreAuthorize("isAuthenticated() and @securityService.canViewOrder(#id, authentication)")
+@GetMapping("/{id}")                                              // owner, or an operator
+public ... findById(@PathVariable Long id) { }
 ```
 
-Catalogue reads are public. Everything else requires authentication, and management
-operations require `ADMIN`. Unauthenticated requests get **401**, authenticated ones
-without the role get **403** — both in the standard envelope.
+Catalogue reads are public. Everything else requires authentication; management
+operations require a role, and anything scoped to a person additionally requires that it
+be *their* resource. Unauthenticated requests get **401**, authenticated ones that fail
+the rule get **403** — both in the standard envelope. See [Security](#security) for the
+full matrix and the reasoning behind the attribute checks.
 
 ### Every REST response uses one envelope
 
@@ -475,18 +489,285 @@ arguments are both `SeedPassword`, so a wrong reordering would compile and be wr
 
 | | |
 |---|---|
-| Authentication | HTTP Basic over the `users` table, by e-mail |
-| Authorization | `@PreAuthorize` with `@EnableMethodSecurity` |
+| Authentication | JWT bearer tokens (HS256), HTTP Basic, and Google OAuth2 |
+| Authorization | RBAC (`ADMIN`, `STAFF`, `CUSTOMER`) + ABAC via `@PreAuthorize` |
 | Password hashing | BCrypt via `DelegatingPasswordEncoder` |
 | Legacy hashes | `{sha256}` read-only, auto-upgraded to `{bcrypt}` on next login |
-| Sessions | none — stateless |
+| Sessions | none on the API; one short-lived session on the OAuth2 and CSRF-demo chains |
+| Revocation | in-memory `ConcurrentHashMap` keyed by `jti`, swept on a timer |
+| Audit | authentication and authorization events to MongoDB, 90-day TTL |
 
 Stored hashes carry their algorithm as a `{prefix}`, which is what makes the next
 algorithm change a one-line edit instead of a migration.
 
-**Known cost:** because the API is stateless, credentials are verified on *every*
-request, and BCrypt is deliberately slow. That is ~95 ms per authenticated call. See the
-performance report §6.5 — it is the largest single optimization still available.
+### Signing in
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"login":"admin@smartecommerce.rw","password":"<the seeded password>"}'
+```
+
+Returns an access token (15 min) and a refresh token (7 days). Send the access token
+as `Authorization: Bearer <token>`. HTTP Basic still works everywhere the token does —
+it is what Swagger UI's **Authorize** dialog speaks, and dropping it would have broken
+the existing test suite to gain nothing.
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `POST /api/v1/auth/login` | none | e-mail or username + password → token pair |
+| `POST /api/v1/auth/refresh` | none | refresh token → new pair; the old refresh token is retired |
+| `POST /api/v1/auth/logout` | bearer | revokes the presented token |
+| `GET /oauth2/authorization/google` | none | starts the Google handshake |
+
+**Known cost:** a Basic-authenticated call verifies the password on *every* request, and
+BCrypt is deliberately slow — ~95 ms per call. A bearer token skips that entirely: the
+signature check is microseconds and the filter performs no database read. See the
+performance report §6.5.
+
+### Three filter chains, because CSRF is not a global setting
+
+CSRF protection defends against exactly one thing: a credential the browser attaches to a
+cross-site request *by itself*. This application has both kinds of surface, so it has one
+chain for each rather than an argument in a comment.
+
+| Order | Matches | Session | CSRF | Why |
+|---|---|---|---|---|
+| 1 | `/api/v1/session/**` | yes | **on** | Cookie-authenticated. A forged cross-site POST would arrive authenticated; the token is the defence. |
+| 2 | `/oauth2/**`, `/login/**` | yes | **on** | The handshake must remember the `state` it sent across a redirect, and that comparison is only meaningful if the session holding it is not forgeable. |
+| last | everything else | no | **off** | Credentials travel in an `Authorization` header no browser attaches on its own. Nothing for a forged request to ride on. |
+
+Chain 1 is a demonstration surface and nothing else routes through it. `GET
+/api/v1/session/csrf` hands out the token and plants the `XSRF-TOKEN` cookie — that side
+effect is the reason it exists, because since Spring Security 6 the token is resolved
+lazily and a client that never asks for it gets no cookie. `POST /api/v1/session/whoami`
+then returns 403 without the `X-XSRF-TOKEN` header despite a perfectly valid session,
+which is the forged request being stopped.
+
+Chain 2 only exists when Google is configured — see below.
+
+### CORS
+
+One `CorsConfigurationSource` shared by every chain, bound from `app.cors.*`.
+
+| | dev | prod |
+|---|---|---|
+| Origins | `localhost:3000`, `:5173`, `:8080` | `${CORS_ALLOWED_ORIGINS}`, no default |
+| Methods | `GET POST PUT PATCH DELETE OPTIONS` | same |
+| Headers | `Authorization`, `Content-Type`, `Accept`, `X-Requested-With`, `X-XSRF-TOKEN` | same |
+| Exposed | `Authorization`, `Content-Disposition` | same |
+| Credentials | `true` | `true` |
+
+Origins are enumerated, never `*`. With `allowCredentials(true)` a wildcard is rejected by
+the specification anyway, and silently permitting every origin in front of the
+cookie-bearing chain is precisely what makes a CSRF token pointless. Prod has no default,
+so a deployment that forgets to declare its front end fails closed.
+
+### JWT lifecycle
+
+Claims: `sub` (e-mail), `uid` (account id), `role`, `typ`, `jti`, `iss`, `iat`, `exp`.
+
+`uid` is what lets an ownership rule be answered without a database round trip per
+authorization decision. The cost is staleness — a role changed after issue is not seen
+until the token expires — which is why the access window is 15 minutes rather than a day.
+
+`typ` separates `ACCESS` from `REFRESH`. Without it, presenting a refresh token as an
+access token would turn a credential meant to buy fifteen minutes into a week of access.
+
+```
+login ──▶ access (15m) + refresh (7d)
+
+every request ──▶ JwtAuthenticationFilter
+                  ├─ no Bearer header  ──▶ chain continues; Basic may still apply
+                  ├─ bad signature / expired / typ ≠ ACCESS / jti revoked
+                  │                    ──▶ context left empty, SecurityEvent(TOKEN_REJECTED)
+                  └─ valid             ──▶ AppUserPrincipal into the SecurityContext
+
+refresh ──▶ validates, revokes the presented token, mints a new pair
+logout  ──▶ blacklist.revoke(jti, exp)
+```
+
+The filter never rejects a request by itself. A bad token leaves the context empty and the
+chain continues — so public catalogue endpoints still serve a caller carrying a stale
+token, Basic still gets its turn, and every 401 comes from the entry point that gives the
+API its consistent error shape.
+
+Refresh **rotates**: the presented token is revoked as the new pair is minted. A refresh
+token stays valid for days, so leaving it usable would let a stolen copy keep working
+alongside the legitimate one.
+
+#### Revocation (the DSA piece)
+
+`ConcurrentHashMap<String jti, Instant expiry>`. `revoke` and `isRevoked` are both O(1),
+and the second runs on every authenticated request — anything with a scan in it would be
+paid for on the hot path. The stored expiry is not needed to answer the question; it is
+what makes the map *bounded*, swept every 10 minutes. So it is sized by *tokens revoked
+while still valid*, not by tokens ever issued.
+
+Only the `jti` is stored, never the token: a blacklist holding signatures would be a
+second credential store.
+
+**Stated limitation:** this is per-instance. A token revoked on one replica stays valid on
+another until it expires by itself. The 15-minute access TTL, not the blacklist, is the
+real upper bound. Cluster-wide revocation needs shared state, which is outside this
+project's dependency set.
+
+### Google OAuth2
+
+Only `client-id` and `client-secret` are needed — the registration id `google` matches
+Spring Security's built-in `CommonOAuth2Provider`, which supplies the scopes, redirect URI
+and endpoints.
+
+```bash
+export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_ID=...
+export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET=...
+```
+
+Register `http://localhost:8080/login/oauth2/code/google` in the Google Cloud console; a
+mismatch there is the most common cause of a failed handshake.
+
+Leave them unset and the OAuth2 chain is not registered at all — the application starts and
+behaves exactly as it did without social sign-in. Nothing else may be set under
+`registration.google.*` either: Spring Boot builds a registration for any id it finds a key
+under, and one with an empty client id fails validation at startup.
+
+On callback, `CustomOAuth2UserService` resolves the Google identity to a `users` row:
+
+| Case | Outcome |
+|---|---|
+| E-mail unknown | new account, always `CUSTOMER` |
+| E-mail known, already Google | reused |
+| E-mail known, local password account | **linked**, password kept |
+
+Linking rather than refusing matters. Refusing would tell the caller the address is
+registered — the account enumeration the login form is careful to avoid — and creating a
+second row would split one person's history across two accounts. It is safe only because
+the address is verified, which is checked before any of this is reached.
+
+A Google account still carries a `password_hash` because the column is `NOT NULL`, but it
+is 32 random bytes hashed and discarded, so no input produces it. A fixed placeholder
+would give every OAuth2 account in the system the same password.
+
+The tokens come back **in the response body, never in a redirect URL**. A token in a URL
+ends up in browser history, in the `Referer` sent to the next site, and in every proxy log
+along the way — none of them a place a credential can be recalled from. A redirect target
+is deliberately not offered as an option.
+
+### RBAC
+
+| Capability | ADMIN | STAFF | CUSTOMER |
+|---|:--:|:--:|:--:|
+| Browse catalogue | ✅ | ✅ | ✅ |
+| Create / update product, category, stock | ✅ | ✅ | ❌ |
+| **Delete** product / category | ✅ | ❌ | ❌ |
+| Place an order | ✅ | ✅ | ✅ own id only |
+| Read an order | ✅ | ✅ | ✅ own only |
+| Advance order status | ✅ | ✅ | ❌ |
+| Cancel a **paid** order | ✅ | ⚠️ under the limit | ❌ |
+| Read / edit own profile | ✅ | ✅ | ✅ |
+| Manage accounts, assign roles | ✅ | ❌ | ❌ |
+| Reports | ✅ | ✅ | ❌ |
+| Access logs, security events | ✅ | ❌ | ❌ |
+| Delete a review | ✅ | ✅ | ✅ own only |
+
+Staff get the operational half of the catalogue but not the destructive verbs: every other
+write can be undone by a second write, while a delete removes the entry outright.
+
+Security events are ADMIN-only and deliberately not shared with staff — the collection
+records who signed in from where and what they were refused, which is exactly the
+reconnaissance material an insider would want.
+
+### ABAC
+
+Roles answer *who is asking*. They cannot answer *whose order is this*, *has it shipped*,
+or *how much money does cancelling it move* — and those are what separate a customer
+reading their own history from one walking the id space of everybody else's.
+
+The rules live in `SecurityService` as ordinary methods, called as
+`@PreAuthorize("isAuthenticated() and @securityService.canViewOrder(#id, authentication)")`.
+Written inline they would be duplicated across REST and GraphQL, unreachable from a test,
+and a typo would fail at runtime as an expression that quietly evaluates truthy.
+
+| Rule | Attribute | Guards |
+|---|---|---|
+| `isSelf` | principal id == path id | `GET /users/{id}` |
+| `canActAs` | principal id == body `userId` | `POST /orders`, `POST /reviews` |
+| `canViewOrder` | ownership **or** operator | `GET /orders/{id}`, `order(id)` |
+| `canReadHistoryOf` | ownership **or** operator | `/orders`, `/orders/history` |
+| `canCancelOwnOrder` | ownership **and** `status == PENDING` | customer self-cancel |
+| `canTransitionOrder` | role × target status × order value | `PATCH /orders/{id}/status` |
+| `canDeleteReview` | authorship **or** operator | `DELETE /reviews/{id}` |
+| `isActive` | account row, not the token | composed into writes |
+
+Three of these are worth spelling out.
+
+**`canActAs`** — `POST /api/v1/orders` and `POST /api/v1/reviews` name their author in the
+request body. Without this rule any authenticated caller could place an order in somebody
+else's name: stock reserved, total on their history, and nothing in the request invalid.
+
+**`canTransitionOrder`** — a staff member advancing an order through fulfilment is routine.
+Cancelling one already paid for reverses a payment, and above
+`app.security.abac.staff-cancellation-limit` (500.00 by default) that becomes an
+administrator's decision. This is the rule a role check cannot express: *the same person,
+the same operation, permitted or refused on a property of the resource.*
+
+**`isActive`** reads the account row rather than the token. A token is a statement about
+the past; disabling an account has to take effect immediately, not whenever the holder's
+token happens to lapse.
+
+Two implementation notes that look like noise and are not:
+
+- Role predicates read **granted authorities**, not the principal's field. Only ownership
+  needs the account id, and tying a role check to one principal type makes it deny silently
+  under any other authentication mechanism.
+- Every annotation is prefixed `isAuthenticated() and …`. With no principal, reaching the
+  authentication through a root *method* propagates the exception as a 401, while reading it
+  as a SpEL *property* — which passing it to `@securityService` requires — wraps it and
+  reports a 500. `and` short-circuits, so the property is never read in that case.
+
+Ownership lookups read one scalar (`SELECT o.user.id FROM Order o WHERE o.id = :id`), not
+the aggregate. An authorization check running before every guarded handler must not cost
+more than the query it protects.
+
+### Audit trail
+
+Every sign-in, refusal, token issue and revocation is recorded to the
+`security_events` collection: type, principal, role, path, client IP, user agent and a
+one-sentence reason. Readable at `GET /api/v1/security/events` (ADMIN).
+
+Recording is done by **listening** to the events Spring Security already publishes, not by
+instrumenting call sites — authentication succeeds or fails through four different
+mechanisms, and a denial can come from a filter rule or any of the `@PreAuthorize`
+annotations across a dozen controllers.
+
+Authorization denials are the exception: Spring publishes nothing for them without a
+`SpringAuthorizationEventPublisher` bean. `SecurityAuditConfig` registers it — without that
+one line the listener would compile, read correctly, and never fire for a 403.
+
+Writes are asynchronous on the same bounded, discard-on-full executor the access log uses,
+and cannot fail a request. When Mongo is unreachable the whole event is re-emitted to the
+application log, so the record survives even when the store does not. A TTL index prunes at
+90 days.
+
+**Nothing records a password, a token string, or an `Authorization` header.** An audit trail
+holding the credential is a second copy of the credential, in the one place designed to be
+kept for 90 days and read by administrators.
+
+### Setting it up
+
+```properties
+# dev and test declare a throwaway key; prod reads JWT_SECRET from the environment
+app.jwt.secret=<base64, at least 32 bytes decoded>
+```
+
+There is no default and no fallback. A signing secret with a fallback value is a secret
+every deployment of this project shares, which means anyone who has read this repository
+could mint a token for any account — the same reasoning that removed the seeded admin
+password in Phase 3. Startup fails loudly if it is missing or too short.
+
+Existing databases need `docs/sql/migration-phase4.sql`, which adds `auth_provider`,
+`provider_id` and `enabled` to `users`. Dev (`ddl-auto=update`) adds them by itself; prod
+runs `validate` and will refuse to start without them.
 
 ---
 
@@ -826,19 +1107,18 @@ It seeds ~4 500 rows, prints a markdown table, and deletes what it created.
 
 Recorded rather than hidden:
 
-1. **Ownership is not checked on orders.** `GET /orders?userId=…`,
-   `ordersByUser(userId:)` and `orderHistory(userId:)` verify that the caller is signed
-   in, not that the orders are theirs. `/users/me` shows the shape of the fix — resolve
-   the subject from the principal instead of taking it as a parameter — but the order
-   endpoints have not been moved to it.
-2. **BCrypt runs on every request** (~95 ms). The cost belongs at login; a session or a
-   short-lived token would pay it once. It remains the largest single cost in the system.
-   Note that introducing one would also change the reasoning behind self-service password
-   changes: they currently need no "current password" field because Basic auth already
-   carried and verified it on the same request, which a token would not.
+1. **Token revocation is per-instance.** The blacklist is an in-memory map, so a token
+   revoked on one replica stays valid on another until it expires by itself. The 15-minute
+   access TTL is the real upper bound, not the logout call. Fixing it properly means shared
+   state — Redis, or a revocation column read per request — which is outside the agreed
+   dependency set.
+2. **Self-service password changes still take no "current password" field.** That was
+   sound while Basic auth carried and verified the password on the same request. A bearer
+   token does not, so a stolen access token can now change the account's password within
+   its 15-minute window. The field should be added; it has not been.
 3. **No GraphQL depth or complexity limit**, and the report types made this worse rather
-   than better: one document can now ask for every panel at once. `ADMIN`-only bounds who
-   can do it, not what it costs.
+   than better: one document can now ask for every panel at once. Restricting it to
+   operators bounds who can do it, not what it costs.
 4. **`Product.relatedProducts` is not batched.** Selecting it across a catalogue page runs
    one self-join per product. `Category.tags` *is* batched; this one is documented as a
    detail-view field instead, because batching it means rewriting the bought-together
@@ -858,3 +1138,13 @@ Recorded rather than hidden:
    A tag document orphaned by a failed cleanup is invisible rather than harmful — the
    reverse lookup reads categories from PostgreSQL and simply finds nothing for that id —
    but nothing sweeps them up either.
+9. **The ABAC rules are tested directly, the endpoints guarding with them are not.**
+   `AbacRuleTest` covers ownership, resource state and the cancellation ceiling against
+   real rows, which is where a wrongly-permissive rule would otherwise hide. What is not
+   covered is the wiring: no test asserts that `GET /api/v1/orders/{id}` actually answers
+   403 to a stranger. A correct rule attached to the wrong method would pass everything
+   here.
+10. **No login rate limiting.** `POST /api/v1/auth/login` records every failure to the
+    audit trail, which makes credential stuffing *visible* after the fact, but nothing
+    slows an attempt down while it is happening. The recorded client IP is the input a
+    limiter would need; there is no limiter.
