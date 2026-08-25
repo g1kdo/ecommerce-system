@@ -103,12 +103,12 @@ public class ProductController {
 
     // ---------------- Administration ----------------
 
-    @Operation(summary = "Products at or below a stock threshold (Admin only)",
+    @Operation(summary = "Products at or below a stock threshold (Admin and staff)",
             description = """
                     The reorder report, lowest stock first. `threshold` defaults to 5.
                     Results are not sortable: the ordering is what makes the page mean
                     something, and re-sorting it would change which rows appear.""")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @GetMapping("/low-stock")
     public ResponseEntity<StandardResponse<PageResponse<LowStockResponse>>> lowStock(
             @RequestParam(required = false) Integer threshold,
@@ -124,9 +124,9 @@ public class ProductController {
         return ResponseEntity.ok(StandardResponse.ok(message, results));
     }
 
-    @Operation(summary = "Create a product (Admin only)",
+    @Operation(summary = "Create a product (Admin and staff)",
             description = "Also creates the matching inventory row, using `initialStock` or zero.")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PostMapping
     public ResponseEntity<StandardResponse<ProductResponse>> create(@Valid @RequestBody ProductRequest request) {
         ProductResponse created = productService.create(request);
@@ -134,9 +134,9 @@ public class ProductController {
                 .body(StandardResponse.created("Product created successfully", created));
     }
 
-    @Operation(summary = "Update a product (Admin only)",
+    @Operation(summary = "Update a product (Admin and staff)",
             description = "`initialStock` is ignored here - stock is adjusted through the stock endpoint.")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PutMapping("/{id}")
     public ResponseEntity<StandardResponse<ProductResponse>> update(
             @PathVariable Long id, @Valid @RequestBody ProductRequest request) {
@@ -145,8 +145,8 @@ public class ProductController {
                 StandardResponse.ok("Product updated successfully", productService.update(id, request)));
     }
 
-    @Operation(summary = "Set the stock level for a product (Admin only)")
-    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Set the stock level for a product (Admin and staff)")
+    @PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
     @PutMapping("/{id}/stock")
     public ResponseEntity<StandardResponse<Map<String, Object>>> setStock(
             @PathVariable Long id, @Valid @RequestBody StockRequest request) {
@@ -158,6 +158,10 @@ public class ProductController {
 
     @Operation(summary = "Delete a product (Admin only)",
             description = "Rejected with 409 when the product appears in existing orders.")
+    // Staff may create, update and restock, but not delete. Every other write on
+    // this controller can be undone by a second write; this one removes a
+    // catalogue entry outright, and least privilege means the destructive verb
+    // is the one that stays with the smaller role.
     @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/{id}")
     public ResponseEntity<StandardResponse<Void>> delete(@PathVariable Long id) {

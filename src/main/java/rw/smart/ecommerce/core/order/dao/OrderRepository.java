@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 import rw.smart.ecommerce.core.order.dao.projection.DailySales;
+import rw.smart.ecommerce.core.order.dao.projection.OrderAuthorizationView;
 import rw.smart.ecommerce.core.order.dao.projection.OrderStatusSummary;
 import rw.smart.ecommerce.core.order.model.Order;
 import rw.smart.ecommerce.core.order.enums.OrderStatus;
@@ -27,6 +28,28 @@ import java.util.Optional;
  */
 @Repository
 public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    /**
+     * The owner of an order, and nothing else.
+     *
+     * Every ABAC ownership check runs through this, on the request path, before
+     * the handler it guards. Loading the order to compare one id would drag in
+     * its lines and their products - making the authorization check more
+     * expensive than the query it is protecting. This is one indexed scalar
+     * read.
+     */
+    @Query("SELECT o.user.id FROM Order o WHERE o.id = :orderId")
+    Optional<Long> findOwnerIdById(Long orderId);
+
+    /**
+     * Status and value together, for the rules that weigh what an order is
+     * rather than only who owns it - a customer may cancel their own order only
+     * while it is PENDING, and a STAFF cancellation above a configured amount is
+     * an ADMIN decision.
+     */
+    @Query("SELECT o.status AS status, o.totalAmount AS totalAmount, o.user.id AS ownerId "
+            + "FROM Order o WHERE o.id = :orderId")
+    Optional<OrderAuthorizationView> findAuthorizationViewById(Long orderId);
 
     /** Order detail always needs its lines and the products they point at. */
     @EntityGraph(attributePaths = {"items", "items.product", "user"})

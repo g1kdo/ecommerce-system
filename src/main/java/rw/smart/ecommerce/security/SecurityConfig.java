@@ -25,6 +25,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import rw.smart.ecommerce.security.abac.AbacProperties;
 import rw.smart.ecommerce.security.jwt.JwtAuthenticationFilter;
 import rw.smart.ecommerce.security.jwt.JwtProperties;
 
@@ -63,7 +64,7 @@ import java.util.Map;
 @EnableWebSecurity
 @EnableMethodSecurity
 @EnableScheduling
-@EnableConfigurationProperties({CorsSettings.class, JwtProperties.class})
+@EnableConfigurationProperties({CorsSettings.class, JwtProperties.class, AbacProperties.class})
 @RequiredArgsConstructor
 public class SecurityConfig {
 

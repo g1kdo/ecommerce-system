@@ -40,7 +40,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/api/v1/reports")
-@PreAuthorize("hasRole('ADMIN')")
+@PreAuthorize("isAuthenticated() and @securityService.isOperator(authentication)")
 @Tag(name = "Reports", description = "Sales, catalogue and customer reporting (admin only)")
 @RequiredArgsConstructor
 public class ReportController {
