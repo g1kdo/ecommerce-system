@@ -16,12 +16,17 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.DelegatingPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
+import rw.smart.ecommerce.security.jwt.JwtAuthenticationFilter;
+import rw.smart.ecommerce.security.jwt.JwtProperties;
 
 import java.util.Map;
 
@@ -57,7 +62,8 @@ import java.util.Map;
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
-@EnableConfigurationProperties(CorsSettings.class)
+@EnableScheduling
+@EnableConfigurationProperties({CorsSettings.class, JwtProperties.class})
 @RequiredArgsConstructor
 public class SecurityConfig {
 
@@ -86,6 +92,7 @@ public class SecurityConfig {
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
     private final CorsSettings corsSettings;
+    private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
     /**
      * The CSRF demonstration surface: a small, session-backed, form-authenticated
@@ -175,6 +182,12 @@ public class SecurityConfig {
                 // make filter-level failures look like every other error the API
                 // returns. See RestAuthenticationEntryPoint for why the
                 // WWW-Authenticate challenge is deliberately not sent.
+                // Before the Basic filter, not after: a request carrying a bearer
+                // token should be resolved by the token, and only a request
+                // without one falls through to Basic. The filter never rejects
+                // anything by itself - see JwtAuthenticationFilter for why that
+                // matters on a chain with public endpoints.
+                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .httpBasic(basic -> basic.authenticationEntryPoint(authenticationEntryPoint))
                 .exceptionHandling(handling -> handling
                         .authenticationEntryPoint(authenticationEntryPoint)
