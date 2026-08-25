@@ -1,9 +1,14 @@
 package rw.smart.ecommerce.security;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -12,6 +17,11 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.DelegatingPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.Map;
 
@@ -22,13 +32,32 @@ import java.util.Map;
  * pre-invocation interceptor that {@code @PreAuthorize} depends on. Without it
  * the annotation compiles, reads correctly, and enforces nothing.
  *
- * Scope is deliberately narrow — HTTP Basic over the existing user table, no
- * JWT or OAuth. That is enough to make role checks real without pulling a token
- * infrastructure into the project.
+ * <h2>Why there is more than one filter chain</h2>
+ *
+ * CSRF protection is not a setting to be switched on because it sounds safer, or
+ * off because it is inconvenient. It defends against exactly one thing: a
+ * credential the browser attaches to a cross-site request <em>by itself</em>.
+ * This application has both kinds of surface, so it has one chain for each, and
+ * the difference is visible in the configuration rather than argued about in a
+ * comment.
+ *
+ * <ol>
+ *   <li><b>{@code /api/v1/session/**}</b> — cookie-backed form login. The browser
+ *       sends the session cookie unprompted, so a forged cross-site POST would
+ *       arrive authenticated. CSRF tokens are <b>on</b>.</li>
+ *   <li><b>{@code /oauth2/**}, {@code /login/**}</b> — the Google handshake,
+ *       configured separately and only when client credentials are present.
+ *       Session-backed, so CSRF is <b>on</b> there too.</li>
+ *   <li><b>everything else</b> — the stateless REST and GraphQL API. Credentials
+ *       travel in an {@code Authorization} header that no browser attaches on its
+ *       own, so there is nothing for a forged request to ride on and a token would
+ *       be ceremony, not safety. CSRF is <b>off</b>.</li>
+ * </ol>
  */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
+@EnableConfigurationProperties(CorsSettings.class)
 @RequiredArgsConstructor
 public class SecurityConfig {
 
@@ -44,19 +73,97 @@ public class SecurityConfig {
             "/graphiql/**"
     };
 
+    /**
+     * Obtaining and renewing a token cannot itself require a token. Logout is
+     * deliberately absent: revoking a token means knowing which one, so it is
+     * authenticated like any other call.
+     */
+    private static final String[] PUBLIC_AUTH_PATHS = {
+            "/api/v1/auth/login",
+            "/api/v1/auth/refresh"
+    };
+
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
+    private final CorsSettings corsSettings;
 
+    /**
+     * The CSRF demonstration surface: a small, session-backed, form-authenticated
+     * corner of the same application.
+     *
+     * It exists to make the contrast concrete rather than theoretical. A
+     * {@code POST} here without the {@code X-XSRF-TOKEN} header is rejected with
+     * 403 even when the session cookie is perfectly valid — which is the whole
+     * point, and is what the stateless chain below has no need of.
+     */
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    @Order(1)
+    public SecurityFilterChain sessionFormFilterChain(HttpSecurity http) throws Exception {
+        // The plain handler, not the XOR-masking default: the token this chain
+        // hands out is read from a cookie by a script and echoed back in a
+        // header, and masking would make the cookie value and the expected
+        // header value differ on every request.
+        CsrfTokenRequestAttributeHandler csrfRequestHandler = new CsrfTokenRequestAttributeHandler();
+
         http
-                // Disabled because this is a stateless API consumed by non-browser
-                // clients: there is no session cookie for a forged cross-site
-                // request to ride on, so a CSRF token would add ceremony, not safety.
+                .securityMatcher("/api/v1/session/**")
+                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                // withHttpOnlyFalse so the browser script that has to echo the
+                // token can read the cookie at all. That is acceptable here and
+                // only here: the token is not a credential, it is evidence that
+                // the request originated from a page on this origin.
+                .csrf(csrf -> csrf
+                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                        .csrfTokenRequestHandler(csrfRequestHandler))
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+                .authorizeHttpRequests(auth -> auth
+                        // The bootstrap call. It is a GET, so CSRF does not guard
+                        // it, and it has to be reachable before sign-in or a
+                        // client could never obtain the token it needs to sign in
+                        // with.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/session/csrf").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/session/login").permitAll()
+                        .anyRequest().authenticated())
+                .formLogin(form -> form
+                        .loginProcessingUrl("/api/v1/session/login")
+                        // 204 rather than the default redirect: this is an API
+                        // surface, and a 302 to a login page no client renders is
+                        // not an answer.
+                        .successHandler((request, response, authentication) -> response.setStatus(204))
+                        .failureHandler((request, response, exception) -> response.setStatus(401)))
+                .logout(logout -> logout
+                        .logoutUrl("/api/v1/session/logout")
+                        .logoutSuccessHandler((request, response, authentication) -> response.setStatus(204))
+                        .deleteCookies("JSESSIONID", "XSRF-TOKEN"))
+                .exceptionHandling(handling -> handling
+                        .authenticationEntryPoint(authenticationEntryPoint)
+                        .accessDeniedHandler(accessDeniedHandler));
+
+        return http.build();
+    }
+
+    /**
+     * The API itself: stateless, token-authenticated, no cookie anywhere.
+     *
+     * HTTP Basic is kept alongside the bearer token rather than replaced by it.
+     * Swagger UI's Authorize dialog speaks Basic, the existing integration tests
+     * authenticate with it, and dropping it would break working code to gain
+     * nothing — a Basic credential is verified against the same encoder and
+     * produces the same principal.
+     */
+    @Bean
+    @Order(Ordered.LOWEST_PRECEDENCE)
+    public SecurityFilterChain apiFilterChain(HttpSecurity http) throws Exception {
+        http
+                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                // See the class notes: no session cookie exists on this chain, so
+                // there is no ambient credential for a cross-site request to
+                // exploit and nothing for a CSRF token to protect.
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_PATHS).permitAll()
+                        .requestMatchers(PUBLIC_AUTH_PATHS).permitAll()
                         // Browsing the catalogue must not require an account.
                         .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/categories/**").permitAll()
                         // GraphQL authorises per operation via @PreAuthorize on the
@@ -74,6 +181,38 @@ public class SecurityConfig {
                         .accessDeniedHandler(accessDeniedHandler));
 
         return http.build();
+    }
+
+    /**
+     * One source shared by every chain. Origins are enumerated per profile — see
+     * {@link CorsSettings} for why a wildcard stops being an option the moment
+     * credentials are allowed.
+     */
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource() {
+        CorsConfiguration configuration = new CorsConfiguration();
+        configuration.setAllowedOrigins(corsSettings.getAllowedOrigins());
+        configuration.setAllowedMethods(corsSettings.getAllowedMethods());
+        configuration.setAllowedHeaders(corsSettings.getAllowedHeaders());
+        configuration.setExposedHeaders(corsSettings.getExposedHeaders());
+        configuration.setAllowCredentials(corsSettings.isAllowCredentials());
+        configuration.setMaxAge(corsSettings.getMaxAgeSeconds());
+
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", configuration);
+        return source;
+    }
+
+    /**
+     * Exposed so the login endpoint can verify a password through the same
+     * provider chain every other authenticated request uses. Assembling an
+     * {@code AuthenticationProvider} by hand there would create a second place
+     * where the encoder and the user lookup are wired together, and the two would
+     * eventually disagree.
+     */
+    @Bean
+    public AuthenticationManager authenticationManager(AuthenticationConfiguration configuration) throws Exception {
+        return configuration.getAuthenticationManager();
     }
 
     /**

@@ -48,13 +48,10 @@ public class AppUserDetailsService implements UserDetailsService, UserDetailsPas
                 // exist turns the login form into an account enumerator.
                 .orElseThrow(() -> new UsernameNotFoundException("Bad credentials"));
 
-        return org.springframework.security.core.userdetails.User
-                .withUsername(user.getEmail())
-                .password(user.getPasswordHash())
-                // ROLE_ prefix added here so hasRole('ADMIN') matches; the enum
-                // itself stays clean.
-                .roles(user.getRole().name())
-                .build();
+        // AppUserPrincipal rather than Spring Security's own User implementation:
+        // it carries the account id, which is what every ownership rule compares
+        // against, and it applies the ROLE_ prefix so the enum stays clean.
+        return AppUserPrincipal.from(user);
     }
 
     @Override
@@ -66,9 +63,10 @@ public class AppUserDetailsService implements UserDetailsService, UserDetailsPas
             log.info("Upgraded stored password hash for {} to the current encoder", user.getEmail());
         });
 
-        return org.springframework.security.core.userdetails.User
-                .withUserDetails(userDetails)
-                .password(newPassword)
-                .build();
+        // Rebuilt rather than mutated: the principal is shared with the security
+        // context, and the id, role and account status must survive the swap.
+        return userDetails instanceof AppUserPrincipal principal
+                ? principal.withPassword(newPassword)
+                : userDetails;
     }
 }
