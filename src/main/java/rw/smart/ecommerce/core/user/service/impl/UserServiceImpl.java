@@ -26,7 +26,11 @@ import rw.smart.ecommerce.utils.exceptions.DuplicateResourceException;
 import rw.smart.ecommerce.utils.exceptions.InvalidInputException;
 import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -161,19 +165,42 @@ public class UserServiceImpl implements UserService {
         return PageResponse.from(results, UserResponse::from);
     }
 
+    /** The only properties the administrator search is allowed to match a keyword against. */
+    private static final Set<String> SEARCHED = Set.of("username", "email", "fullName");
+
+    /**
+     * Every other field of {@link User}, which the probe must ignore.
+     *
+     * Derived from the entity rather than written out by hand, because a hand
+     * written list is fail-open. {@link ExampleMatcher} ignores fields that are
+     * null, so listing "everything else" appears to work right up until someone
+     * adds a field that is never null — a primitive, or one with an initialiser.
+     *
+     * That is exactly what {@code boolean enabled = true} did when it arrived
+     * with the account-disabling work. Being a primitive it was never null, so it
+     * joined the probe unasked, and under {@code matchingAny} the resulting
+     * {@code enabled = true OR username LIKE ... OR ...} matched every enabled
+     * row: the administrator search quietly returned the whole table for any
+     * keyword at all.
+     *
+     * Deriving the list inverts that default. A field added to {@link User}
+     * tomorrow takes no part in the search until it is named in {@link #SEARCHED},
+     * which also keeps the older promise that a probe populated from a real user
+     * can never turn this into a query over stored password hashes.
+     */
+    private static final String[] IGNORED = Arrays.stream(User.class.getDeclaredFields())
+            .filter(field -> !field.isSynthetic())
+            .filter(field -> !Modifier.isStatic(field.getModifiers()))
+            .map(Field::getName)
+            .filter(name -> !SEARCHED.contains(name))
+            .toArray(String[]::new);
+
     /**
      * A probe carrying the keyword in every field worth searching.
      *
      * {@code matchingAny} is the whole point — the default is AND, which would
      * only match a user whose username, e-mail <em>and</em> full name all
-     * contained the keyword. Null fields are ignored either way, so {@code role},
-     * {@code phone} and {@code createdAt} take no part.
-     *
-     * {@code passwordHash} is listed explicitly under {@code withIgnorePaths}
-     * even though it is null on a fresh probe and would be ignored regardless.
-     * That line is not doing work today; it is there so that a future change
-     * which populates the probe from an existing {@link User} cannot quietly turn
-     * this into a query that matches on stored password hashes.
+     * contained the keyword.
      */
     private Example<User> matching(String keyword) {
         User probe = new User();
@@ -184,7 +211,7 @@ public class UserServiceImpl implements UserService {
         ExampleMatcher matcher = ExampleMatcher.matchingAny()
                 .withStringMatcher(ExampleMatcher.StringMatcher.CONTAINING)
                 .withIgnoreCase()
-                .withIgnorePaths("id", "passwordHash", "phone", "role", "createdAt");
+                .withIgnorePaths(IGNORED);
 
         return Example.of(probe, matcher);
     }
