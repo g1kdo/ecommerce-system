@@ -117,6 +117,12 @@ public class AuthServiceImpl implements AuthService {
         // its token unable to complete the flow.
     }
 
+    @Override
+    public TokenResponse issueForFederatedLogin(AppUserPrincipal principal, HttpServletRequest httpRequest) {
+        return issuePair(principal, httpRequest, SecurityEventType.OAUTH2_LOGIN_SUCCESS,
+                "Signed in through an external identity provider");
+    }
+
     private TokenResponse issuePair(AppUserPrincipal principal, HttpServletRequest httpRequest,
                                     SecurityEventType eventType, String detail) {
 

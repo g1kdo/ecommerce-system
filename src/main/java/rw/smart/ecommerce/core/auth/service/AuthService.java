@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import rw.smart.ecommerce.core.auth.dto.LoginRequest;
 import rw.smart.ecommerce.core.auth.dto.RefreshRequest;
 import rw.smart.ecommerce.core.auth.dto.TokenResponse;
+import rw.smart.ecommerce.security.AppUserPrincipal;
 
 /** Issues, renews and revokes bearer tokens. */
 public interface AuthService {
@@ -30,4 +31,15 @@ public interface AuthService {
      *                 the {@code jti}, and only parsing the token recovers it.
      */
     void logout(String rawToken, HttpServletRequest httpRequest);
+
+    /**
+     * Mints a token pair for a caller whose identity has already been
+     * established by something other than a password — the Google handshake.
+     *
+     * It exists so the OAuth2 success handler does not assemble tokens of its
+     * own. Two places building token pairs is two places to keep the TTLs, the
+     * claim structure and the audit record consistent, and they would not stay
+     * that way.
+     */
+    TokenResponse issueForFederatedLogin(AppUserPrincipal principal, HttpServletRequest httpRequest);
 }
