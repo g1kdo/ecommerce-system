@@ -1,0 +1,16 @@
+package rw.smart.ecommerce.security.audit;
+
+public enum SecurityEventType {
+    LOGIN_SUCCESS,
+    LOGIN_FAILURE,
+    LOGOUT,
+    TOKEN_ISSUED,
+    TOKEN_REFRESHED,
+    TOKEN_REJECTED,
+    TOKEN_REVOKED,
+    ACCESS_DENIED,
+    OAUTH2_LOGIN_SUCCESS,
+    OAUTH2_LOGIN_FAILURE,
+    OAUTH2_ACCOUNT_CREATED,
+    OAUTH2_ACCOUNT_LINKED
+}

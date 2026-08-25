@@ -22,6 +22,14 @@ public class MongoSettings {
      */
     private String categoryTagCollection = "category_tags";
 
+    /**
+     * Authentication and authorisation events. Append-only, read by time range
+     * and by principal, of no interest to any join — the same shape that put the
+     * access log here rather than in PostgreSQL. A TTL index on the collection
+     * prunes it; see {@code SecurityEventRepository}.
+     */
+    private String securityEventCollection = "security_events";
+
     /** Kept short so an absent server fails fast instead of stalling a request. */
     private long serverSelectionTimeoutMs = 1500;
 }
