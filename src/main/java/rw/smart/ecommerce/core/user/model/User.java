@@ -14,6 +14,7 @@ import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import rw.smart.ecommerce.core.user.enums.AuthProvider;
 import rw.smart.ecommerce.core.user.enums.UserRole;
 
 import java.time.LocalDateTime;
@@ -60,6 +61,30 @@ public class User {
     @Column(name = "role", nullable = false, length = 20)
     private UserRole role;
 
+    /**
+     * Which identity provider vouches for this account.
+     *
+     * A {@code GOOGLE} row still carries a password hash — the column is NOT
+     * NULL — but it is a random value nobody holds the input to, so there is no
+     * password to sign in with. This field is what tells the difference between
+     * "has no usable password" and "forgot their password".
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "auth_provider", nullable = false, length = 20)
+    private AuthProvider authProvider;
+
+    /** The provider's own subject identifier; null for local accounts. */
+    @Column(name = "provider_id", length = 120)
+    private String providerId;
+
+    /**
+     * Disabling an account is the reversible alternative to deleting it, which
+     * the delete endpoint refuses anyway once the user has orders. Read as an
+     * ABAC attribute on every authorization decision, not only at login.
+     */
+    @Column(name = "enabled", nullable = false)
+    private boolean enabled = true;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -67,5 +92,6 @@ public class User {
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
         if (role == null) role = UserRole.CUSTOMER;
+        if (authProvider == null) authProvider = AuthProvider.LOCAL;
     }
 }
