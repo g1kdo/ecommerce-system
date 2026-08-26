@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: layout('Sign in', ~{::main})}" lang="en">
+<body>
+<main class="narrow">
+    <div class="card">
+        <h1>Sign in</h1>
+        <p class="lede">Use your account e-mail address, or your username — either works.</p>
+
+        <div class="notice error" th:if="${error}" th:text="${error}"></div>
+        <div class="notice info" th:if="${message}" th:text="${message}"></div>
+
+        <!--
+          th:action rather than a plain action: it is what makes Thymeleaf add the
+          CSRF hidden field. This form is authenticated by a cookie the browser
+          attaches on its own, which is the one situation the token exists for.
+        -->
+        <form th:action="@{/login}" method="post">
+            <label for="username">E-mail or username</label>
+            <input type="text" id="username" name="username" autocomplete="username"
+                   required autofocus>
+
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" autocomplete="current-password"
+                   required>
+
+            <button class="block" type="submit">Sign in</button>
+        </form>
+
+        <div class="divider">or</div>
+
+        <!--
+          A plain link, not a form. The OAuth2 handshake begins with a redirect the
+          browser performs itself, and there is no body to post.
+
+          The chain behind this URL only exists when Google client credentials are
+          configured; without them the link is a 404, which is the honest outcome
+          rather than a button that appears to work and does not.
+        -->
+        <a class="google" th:href="@{/oauth2/authorization/google}">
+            <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#4285F4" d="M45 24c0-1.6-.1-2.7-.4-3.9H24v7.1h12c-.2 1.9-1.5 4.7-4.4 6.6l6.7 5.2C42.2 35.3 45 30.1 45 24z"/>
+                <path fill="#34A853" d="M24 46c5.9 0 10.9-2 14.5-5.3l-6.9-5.4c-1.9 1.3-4.4 2.2-7.6 2.2-5.8 0-10.7-3.8-12.5-9.1l-7.1 5.5C8.1 41 15.4 46 24 46z"/>
+                <path fill="#FBBC05" d="M11.5 28.4c-.5-1.4-.7-2.9-.7-4.4s.3-3 .7-4.4l-7.1-5.5C2.9 17 2 20.4 2 24s.9 7 2.4 9.9l7.1-5.5z"/>
+                <path fill="#EA4335" d="M24 10.3c4.1 0 6.9 1.8 8.5 3.3l6.2-6C34.9 4.1 29.9 2 24 2 15.4 2 8.1 7 4.4 14.1l7.1 5.5c1.8-5.3 6.7-9.3 12.5-9.3z"/>
+            </svg>
+            Sign in with Google
+        </a>
+
+        <p class="muted" style="margin-top:22px">
+            A Google account is matched to an existing one by verified e-mail address, or
+            created as a <span class="badge role-CUSTOMER">CUSTOMER</span> if it is new.
+        </p>
+    </div>
+
+    <div class="card">
+        <h2 style="margin-top:0">Also available</h2>
+        <p class="muted" style="margin:0">
+            The same accounts work over HTTP Basic and over bearer tokens from
+            <code>POST /api/v1/auth/login</code>. This page is the session-backed
+            surface; the API is stateless.
+        </p>
+    </div>
+</main>
+</body>
+</html>

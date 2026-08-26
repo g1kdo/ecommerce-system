@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<!--
+  Shared shell for the four pages.
+
+  Deliberately one small stylesheet inlined here rather than a CSS framework from
+  a CDN. These pages exist to demonstrate the security model, and pulling script
+  and style from a third-party origin on a page that renders an authenticated
+  session is the wrong lesson to teach next to a Content-Security-Policy
+  discussion. It also keeps the app working with no network.
+-->
+<html xmlns:th="http://www.thymeleaf.org"
+      xmlns:sec="http://www.thymeleaf.org/extras/spring-security"
+      th:fragment="layout(title, content)" lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title th:text="'Smart E-Commerce — ' + ${title}">Smart E-Commerce</title>
+    <style>
+        :root {
+            --bg: #f6f7f9;
+            --panel: #ffffff;
+            --ink: #1c2430;
+            --muted: #667085;
+            --line: #e3e7ed;
+            --accent: #2f5fd0;
+            --ok: #17794c;
+            --warn: #9a5b00;
+            --bad: #b42318;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--ink);
+        }
+
+        header {
+            background: var(--panel);
+            border-bottom: 1px solid var(--line);
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        header .brand { font-weight: 650; letter-spacing: -0.01em; }
+        header nav { display: flex; gap: 16px; align-items: center; }
+        header nav a { color: var(--muted); text-decoration: none; font-size: 14px; }
+        header nav a:hover { color: var(--accent); }
+
+        main { max-width: 900px; margin: 32px auto; padding: 0 20px; }
+        main.narrow { max-width: 430px; }
+
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 26px;
+            margin-bottom: 20px;
+        }
+
+        h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.02em; }
+        h2 { font-size: 15px; margin: 26px 0 10px; text-transform: uppercase;
+             letter-spacing: 0.06em; color: var(--muted); }
+        .lede { color: var(--muted); margin: 0 0 22px; }
+
+        label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 5px; }
+
+        input[type=text], input[type=email], input[type=password], input[type=number], select {
+            width: 100%;
+            padding: 9px 11px;
+            border: 1px solid var(--line);
+            border-radius: 7px;
+            font: inherit;
+            background: #fff;
+        }
+
+        input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+        button {
+            font: inherit;
+            font-weight: 600;
+            padding: 10px 16px;
+            border-radius: 7px;
+            border: 1px solid var(--accent);
+            background: var(--accent);
+            color: #fff;
+            cursor: pointer;
+        }
+
+        button:hover { filter: brightness(1.08); }
+        button.secondary { background: #fff; color: var(--ink); border-color: var(--line); }
+        button.block { width: 100%; margin-top: 20px; }
+
+        .google {
+            display: flex; align-items: center; justify-content: center; gap: 9px;
+            width: 100%; padding: 10px; margin-top: 12px;
+            border: 1px solid var(--line); border-radius: 7px;
+            background: #fff; color: var(--ink); font-weight: 600;
+            text-decoration: none;
+        }
+        .google:hover { background: #fafbfc; }
+
+        .divider {
+            display: flex; align-items: center; gap: 12px;
+            margin: 22px 0 4px; color: var(--muted); font-size: 12px;
+        }
+        .divider::before, .divider::after {
+            content: ""; flex: 1; height: 1px; background: var(--line);
+        }
+
+        .badge {
+            display: inline-block; padding: 2px 9px; border-radius: 999px;
+            font-size: 12px; font-weight: 650; letter-spacing: 0.02em;
+        }
+        .badge.role-ADMIN    { background: #fdeceb; color: var(--bad); }
+        .badge.role-STAFF    { background: #fff5e6; color: var(--warn); }
+        .badge.role-CUSTOMER { background: #e8f3ee; color: var(--ok); }
+        .badge.neutral       { background: #eef1f6; color: var(--muted); }
+
+        .notice { padding: 11px 14px; border-radius: 7px; font-size: 14px; margin-bottom: 18px; }
+        .notice.error { background: #fdeceb; color: var(--bad); }
+        .notice.info  { background: #e8f0fd; color: var(--accent); }
+        .notice.warn  { background: #fff5e6; color: var(--warn); }
+
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+        th { color: var(--muted); font-weight: 600; font-size: 12px;
+             text-transform: uppercase; letter-spacing: 0.05em; }
+
+        code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
+        pre {
+            background: #0f1720; color: #d6e2f0; padding: 14px 16px;
+            border-radius: 8px; overflow-x: auto; margin: 0;
+        }
+
+        .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+        .row { display: flex; gap: 10px; flex-wrap: wrap; }
+        .muted { color: var(--muted); font-size: 13px; }
+        .mono-secret { letter-spacing: 0.12em; font-weight: 600; }
+    </style>
+</head>
+<body>
+<header>
+    <span class="brand">Smart E-Commerce</span>
+    <nav>
+        <a th:href="@{/dashboard}" sec:authorize="isAuthenticated()">Dashboard</a>
+        <a th:href="@{/catalog}" sec:authorize="isAuthenticated()">Catalogue search</a>
+        <a th:href="@{/swagger-ui.html}">API docs</a>
+        <form th:action="@{/logout}" method="post" style="margin:0" sec:authorize="isAuthenticated()">
+            <button class="secondary" type="submit"
+                    style="padding:6px 12px;font-size:13px">Sign out</button>
+        </form>
+    </nav>
+</header>
+
+<main th:replace="${content}">Page content is substituted here.</main>
+</body>
+</html>

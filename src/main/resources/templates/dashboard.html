@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      xmlns:sec="http://www.thymeleaf.org/extras/spring-security"
+      th:replace="~{layout :: layout('Dashboard', ~{::main})}" lang="en">
+<body>
+<main>
+    <div class="card">
+        <h1>Signed in</h1>
+        <p class="lede">
+            Everything below is read from the authenticated principal, not from the page.
+        </p>
+
+        <table>
+            <tbody>
+            <tr>
+                <th style="width:180px">Account id</th>
+                <td><code th:text="${principalId}">0</code></td>
+            </tr>
+            <tr>
+                <th>E-mail</th>
+                <td th:text="${profile.email()}">someone@example.com</td>
+            </tr>
+            <tr>
+                <th>Full name</th>
+                <td th:text="${profile.fullName()}">Name</td>
+            </tr>
+            <tr>
+                <th>Role</th>
+                <td>
+                    <span class="badge" th:classappend="'role-' + ${role}" th:text="${role}">ROLE</span>
+                </td>
+            </tr>
+            <tr>
+                <th>Authenticated by</th>
+                <td><span class="badge neutral" th:text="${authProvider}">LOCAL</span></td>
+            </tr>
+            <tr>
+                <th>Granted authorities</th>
+                <td><code th:text="${authorities}">[]</code></td>
+            </tr>
+            <tr>
+                <th>Second factor</th>
+                <td>
+                    <span class="badge role-CUSTOMER" th:if="${mfaEnrolled}">Enrolled and verified</span>
+                    <span class="badge neutral" th:unless="${mfaEnrolled}">Not enrolled</span>
+                    <a th:href="@{/mfa-setup}" th:unless="${mfaEnrolled}"
+                       style="margin-left:10px;font-size:13px">Set up</a>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!--
+      The point of this card. Each button calls the real endpoint with the session
+      cookie and prints the status code, so a refusal is visible as a refusal
+      rather than as a hidden button.
+
+      sec:authorize hides what this caller cannot use, but hiding is presentation.
+      The endpoints refuse on their own - which is what the "expected to fail"
+      probes below demonstrate.
+    -->
+    <div class="card">
+        <h1>Try the authorization rules</h1>
+        <p class="lede">
+            These call the JSON API with your session. The response, status code included,
+            is printed underneath.
+        </p>
+
+        <h2>Available to you</h2>
+        <div class="row">
+            <button class="secondary" data-method="GET" data-url="/api/v1/users/me">
+                GET /users/me
+            </button>
+            <button class="secondary" data-method="GET" data-url="/api/v1/products?size=3">
+                GET /products
+            </button>
+            <button class="secondary" th:attr="data-url='/api/v1/orders?userId=' + ${principalId}"
+                    data-method="GET">
+                GET my orders
+            </button>
+        </div>
+
+        <h2 sec:authorize="hasAnyRole('ADMIN','STAFF')">Staff and administrators</h2>
+        <div class="row" sec:authorize="hasAnyRole('ADMIN','STAFF')">
+            <button class="secondary" data-method="GET" data-url="/api/v1/orders/all?size=3">
+                GET /orders/all
+            </button>
+            <button class="secondary" data-method="GET" data-url="/api/v1/products/low-stock">
+                GET /products/low-stock
+            </button>
+        </div>
+
+        <h2 sec:authorize="hasRole('ADMIN')">Administrators only</h2>
+        <div class="row" sec:authorize="hasRole('ADMIN')">
+            <button class="secondary" data-method="GET" data-url="/api/v1/users?size=3">
+                GET /users
+            </button>
+            <button class="secondary" data-method="GET" data-url="/api/v1/security/events?limit=5">
+                GET /security/events
+            </button>
+        </div>
+
+        <h2>Expected to be refused</h2>
+        <p class="muted" style="margin-top:-4px">
+            These should fail for anyone below <span class="badge role-ADMIN">ADMIN</span>.
+            A 403 here is the system working.
+        </p>
+        <div class="row">
+            <button class="secondary" data-method="GET" data-url="/api/v1/users?size=3">
+                GET /users (admin only)
+            </button>
+            <button class="secondary" data-method="GET" data-url="/api/v1/orders/1">
+                GET /orders/1 (ownership)
+            </button>
+        </div>
+
+        <h2>Result</h2>
+        <pre id="output">Press a button above.</pre>
+    </div>
+
+    <script>
+        // No framework, and no CSRF token needed: every probe here is a GET, which
+        // is safe and idempotent and therefore outside what CSRF guards. A probe
+        // that changed something would need the token, and that is precisely the
+        // distinction the /api/v1/session demo endpoints exist to show.
+        const output = document.getElementById('output');
+
+        document.querySelectorAll('button[data-url]').forEach(button => {
+            button.addEventListener('click', async () => {
+                const url = button.dataset.url;
+                output.textContent = button.dataset.method + ' ' + url + '\n\nWaiting…';
+
+                try {
+                    const response = await fetch(url, {
+                        method: button.dataset.method,
+                        headers: {'Accept': 'application/json'},
+                        credentials: 'same-origin'
+                    });
+                    const body = await response.text();
+                    let pretty = body;
+                    try {
+                        pretty = JSON.stringify(JSON.parse(body), null, 2);
+                    } catch (ignored) {
+                        // Not JSON - an empty 403 body, for instance. Show it raw.
+                    }
+                    output.textContent =
+                        button.dataset.method + ' ' + url + '\n' +
+                        'HTTP ' + response.status + ' ' + response.statusText + '\n\n' + pretty;
+                } catch (error) {
+                    output.textContent = 'Request failed: ' + error;
+                }
+            });
+        });
+    </script>
+</main>
+</body>
+</html>
