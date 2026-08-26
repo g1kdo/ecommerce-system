@@ -190,6 +190,15 @@ public class SecurityConfig {
                         // controllers; a blanket rule here would either lock out
                         // public queries or wave admin mutations through.
                         .requestMatchers("/graphql").permitAll()
+                        // Only reached when Google is NOT configured, because the
+                        // OAuth2 chain claims these paths first when it exists.
+                        // Without this line the handshake URL falls through to
+                        // anyRequest().authenticated() and answers "send your
+                        // e-mail and password using HTTP Basic authentication" -
+                        // a reply with nothing to do with what was clicked.
+                        // Permitting it yields a plain 404, which is the truth:
+                        // the endpoint does not exist in this deployment.
+                        .requestMatchers("/oauth2/**", "/login/oauth2/**").permitAll()
                         .anyRequest().authenticated())
                 // Both handlers exist to keep the browser out of the way and to
                 // make filter-level failures look like every other error the API

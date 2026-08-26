@@ -42,4 +42,25 @@ public interface AuthService {
      * that way.
      */
     TokenResponse issueForFederatedLogin(AppUserPrincipal principal, HttpServletRequest httpRequest);
+
+    /**
+     * Mints a token pair for a browser session that has already authenticated —
+     * and, where the policy requires one, already presented its second factor.
+     *
+     * This exists because the two surfaces cannot share a credential. The API
+     * chain is stateless, which means Spring Security installs a
+     * {@code NullSecurityContextRepository} there and never looks at the session:
+     * a page that sent only its cookie would be refused by every endpoint it
+     * offered.
+     *
+     * Teaching that chain to read the session would be the shorter fix and the
+     * wrong one. It has CSRF disabled precisely because it carries no ambient
+     * credential, and accepting a cookie would let any origin drive a signed-in
+     * user's browser against it. Handing the page a bearer token keeps the
+     * ambient credential out of the API entirely.
+     *
+     * The token carries the caller's own role, so it is not a privilege upgrade —
+     * every rule that refuses them through the session refuses them through this.
+     */
+    TokenResponse issueForVerifiedSession(AppUserPrincipal principal, HttpServletRequest httpRequest);
 }

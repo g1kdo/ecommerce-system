@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import rw.smart.ecommerce.utils.response.StandardResponse;
 import rw.smart.ecommerce.utils.exceptions.DocumentStoreException;
 import rw.smart.ecommerce.utils.exceptions.DuplicateResourceException;
@@ -165,6 +166,27 @@ public class GlobalExceptionHandler {
     public ResponseEntity<StandardResponse<Void>> handleNoHandler(NoHandlerFoundException exception) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(StandardResponse.error(
                 HttpStatus.NOT_FOUND, "No endpoint " + exception.getHttpMethod() + " " + exception.getRequestURL()));
+    }
+
+    /**
+     * The other way a missing URL arrives, and the one that actually fires.
+     *
+     * Since Spring 6 an unmatched path falls through to the static-resource
+     * handler, which throws {@link NoResourceFoundException} rather than
+     * {@code NoHandlerFoundException}. That is not a subclass of the handler
+     * above, so without this it reached the catch-all and every unmatched URL
+     * answered <b>500</b> — reporting a server fault for what is only a wrong
+     * address, and logging a stack trace for each one.
+     *
+     * It stayed invisible because almost every unmapped path in this application
+     * is also unauthenticated, so the filter chain answered 401 before the
+     * dispatcher was ever consulted. It shows up only on a path that is
+     * explicitly permitted and has no handler.
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<StandardResponse<Void>> handleNoResource(NoResourceFoundException exception) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(StandardResponse.error(
+                HttpStatus.NOT_FOUND, "No endpoint " + exception.getHttpMethod() + " /" + exception.getResourcePath()));
     }
 
     /**

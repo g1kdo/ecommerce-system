@@ -123,6 +123,12 @@ public class AuthServiceImpl implements AuthService {
                 "Signed in through an external identity provider");
     }
 
+    @Override
+    public TokenResponse issueForVerifiedSession(AppUserPrincipal principal, HttpServletRequest httpRequest) {
+        return issuePair(principal, httpRequest, SecurityEventType.TOKEN_ISSUED,
+                "Issued to an authenticated browser session for API calls");
+    }
+
     private TokenResponse issuePair(AppUserPrincipal principal, HttpServletRequest httpRequest,
                                     SecurityEventType eventType, String detail) {
 
