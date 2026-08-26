@@ -76,6 +76,18 @@ public class SecurityConfig {
     private static final String[] PUBLIC_PATHS = {
             "/",
             "/favicon.ico",
+            // The error page, and it has to be here.
+            //
+            // Since Spring Security 6 the filter chain runs on ERROR dispatches
+            // too, so a 404 or a 405 raised for a browser is re-dispatched to
+            // /error and authorised all over again. Left out of this list it
+            // matched anyRequest().authenticated(), and every error a signed-out
+            // visitor could produce came back as "send your e-mail and password
+            // using HTTP Basic authentication" instead of the error page.
+            //
+            // Permitting it discloses nothing: the page renders a status and a
+            // path the caller already has, and deliberately no stack trace.
+            "/error",
             "/actuator/health/**",
             "/actuator/info",
             "/v3/api-docs/**",

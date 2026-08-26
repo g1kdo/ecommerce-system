@@ -51,6 +51,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 public class OAuth2SecurityConfig {
 
     private final CustomOAuth2UserService oauth2UserService;
+    private final CustomOidcUserService oidcUserService;
     private final OAuth2LoginSuccessHandler successHandler;
     private final OAuth2LoginFailureHandler failureHandler;
     private final CorsConfigurationSource corsConfigurationSource;
@@ -74,7 +75,20 @@ public class OAuth2SecurityConfig {
                 // definition, not yet authenticated.
                 .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
                 .oauth2Login(oauth2 -> oauth2
-                        .userInfoEndpoint(userInfo -> userInfo.userService(oauth2UserService))
+                        // Both, and the OIDC one is the one Google actually uses.
+                        //
+                        // The `google` registration requests the `openid` scope,
+                        // which makes the flow OpenID Connect - and Spring
+                        // Security then consults oidcUserService and ignores
+                        // userService completely. Registering only the latter
+                        // left the default OidcUserService in place: no local
+                        // account was ever resolved, and the success handler was
+                        // handed a DefaultOidcUser it could do nothing with,
+                        // after the authentication had already been stored in
+                        // the session.
+                        .userInfoEndpoint(userInfo -> userInfo
+                                .userService(oauth2UserService)
+                                .oidcUserService(oidcUserService))
                         .successHandler(successHandler)
                         .failureHandler(failureHandler));
 

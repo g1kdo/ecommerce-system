@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!--
+  The application's error page.
+
+  Spring Boot's BasicErrorController renders templates/error.html automatically
+  for any request that accepts HTML, so this replaces the Whitelabel page
+  everywhere at once without a controller of its own. JSON clients are untouched:
+  they keep getting the StandardResponse envelope from GlobalExceptionHandler,
+  which is what they can actually parse.
+
+  What is deliberately absent is the stack trace. An error page is shown to
+  whoever triggered it, including someone probing, and a trace names internal
+  classes, library versions and query shapes. The trace goes to the log; the page
+  gets a status and a way out.
+-->
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: layout('Something went wrong', ~{::main})}" lang="en">
+<body>
+<main class="narrow">
+    <div class="card">
+        <h1 th:text="${status} != null ? ${status} : 'Error'">Error</h1>
+
+        <p class="lede" th:switch="${status}">
+            <span th:case="404">That page does not exist.</span>
+            <span th:case="403">You are signed in, but not allowed to open this.</span>
+            <span th:case="401">You need to sign in to open this.</span>
+            <span th:case="405">That address does not accept this kind of request.</span>
+            <span th:case="*">The request could not be completed.</span>
+        </p>
+
+        <table>
+            <tbody>
+            <tr th:if="${status}">
+                <th style="width:120px">Status</th>
+                <td><code th:text="${status}">500</code></td>
+            </tr>
+            <tr th:if="${error}">
+                <th>Reason</th>
+                <td th:text="${error}">Internal Server Error</td>
+            </tr>
+            <tr th:if="${path}">
+                <th>Path</th>
+                <td><code th:text="${path}">/somewhere</code></td>
+            </tr>
+            <tr th:if="${timestamp}">
+                <th>When</th>
+                <td th:text="${timestamp}">now</td>
+            </tr>
+            </tbody>
+        </table>
+
+        <div class="notice info" style="margin-top:22px" th:if="${status} == 403">
+            A 403 here usually means the rule worked. Your role, or your ownership of
+            the resource, did not permit the action — see the dashboard for what your
+            account can reach.
+        </div>
+
+        <div class="row" style="margin-top:22px">
+            <a th:href="@{/dashboard}"><button type="button">Back to the dashboard</button></a>
+            <a th:href="@{/login}"><button type="button" class="secondary">Sign in</button></a>
+        </div>
+
+        <p class="muted" style="margin-top:20px">
+            If this keeps happening, the full detail — including the stack trace, which is
+            deliberately not shown here — is in the application log.
+        </p>
+    </div>
+</main>
+</body>
+</html>

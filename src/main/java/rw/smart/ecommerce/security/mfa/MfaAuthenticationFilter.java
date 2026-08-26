@@ -4,9 +4,11 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.lang.NonNull;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.util.AntPathMatcher;
@@ -72,12 +74,31 @@ public class MfaAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
+        if (!isAuthenticated()) {
+            // Nobody is signed in. The entry point downstream sends them to the
+            // login page, which is the right answer — a second factor before the
+            // first would be nonsense.
+            filterChain.doFilter(request, response);
+            return;
+        }
+
         AppUserPrincipal principal = currentPrincipal();
         if (principal == null) {
-            // Unauthenticated, or authenticated by something that is not this
-            // application's own principal. Either way the entry point downstream
-            // is better placed to decide than this filter is.
-            filterChain.doFilter(request, response);
+            // Authenticated, but by something that is not this application's own
+            // principal — a provider wrapper left in the session by a handshake
+            // that did not complete its mapping.
+            //
+            // This used to fall through, and that was a hole with two mouths: the
+            // second factor was skipped entirely, and every page that reads
+            // @AuthenticationPrincipal received null and failed with a stack
+            // trace. Refusing is the only safe reading of "signed in as something
+            // I cannot identify".
+            log.warn("Protected path {} reached with an unrecognised principal type ({}); "
+                            + "clearing the session and returning to sign-in",
+                    pathWithinApplication(request), principalTypeName());
+
+            invalidate(request);
+            response.sendRedirect(request.getContextPath() + "/login?error=session");
             return;
         }
 
@@ -101,11 +122,45 @@ public class MfaAuthenticationFilter extends OncePerRequestFilter {
         return policy.getProtectedPaths().stream().anyMatch(pattern -> PATH_MATCHER.match(pattern, path));
     }
 
+    /**
+     * Somebody is signed in — anonymous does not count.
+     *
+     * {@code AnonymousAuthenticationFilter} installs a token that reports itself
+     * as authenticated, so {@code isAuthenticated()} alone is not the question
+     * being asked here.
+     */
+    private boolean isAuthenticated() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null
+                && authentication.isAuthenticated()
+                && !(authentication instanceof AnonymousAuthenticationToken);
+    }
+
     private AppUserPrincipal currentPrincipal() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null || !authentication.isAuthenticated()) return null;
 
         return authentication.getPrincipal() instanceof AppUserPrincipal principal ? principal : null;
+    }
+
+    /** For the log line only; never shown to the caller. */
+    private String principalTypeName() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        Object principal = authentication == null ? null : authentication.getPrincipal();
+        return principal == null ? "null" : principal.getClass().getName();
+    }
+
+    /**
+     * Drops the session outright rather than only clearing the context.
+     *
+     * A half-completed handshake can leave more than the authentication behind,
+     * and the next request should start from nothing rather than from whatever
+     * survived.
+     */
+    private void invalidate(HttpServletRequest request) {
+        SecurityContextHolder.clearContext();
+        HttpSession session = request.getSession(false);
+        if (session != null) session.invalidate();
     }
 
     /** The path the patterns are matched against, with any context path removed. */

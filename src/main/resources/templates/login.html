@@ -11,6 +11,16 @@
         <div class="notice info" th:if="${message}" th:text="${message}"></div>
 
         <!--
+          th:text, never th:utext: this string is derived from a code the provider
+          sent, and rendering provider-supplied content as markup is how a login
+          page becomes an injection point.
+        -->
+        <div class="notice warn" th:if="${oauth2Error}">
+            <strong>Google sign-in did not complete.</strong>
+            <span th:text="${oauth2Error}"></span>
+        </div>
+
+        <!--
           th:action rather than a plain action: it is what makes Thymeleaf add the
           CSRF hidden field. This form is authenticated by a cookie the browser
           attaches on its own, which is the one situation the token exists for.

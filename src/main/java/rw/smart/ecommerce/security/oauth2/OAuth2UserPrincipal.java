@@ -22,7 +22,7 @@ import java.util.Map;
  * in this application authorises on them: they are the provider's description of
  * a person, not this system's record of an account.
  */
-public class OAuth2UserPrincipal implements OAuth2User {
+public class OAuth2UserPrincipal implements OAuth2User, LocalPrincipalHolder {
 
     private final AppUserPrincipal principal;
     private final Map<String, Object> attributes;
@@ -32,6 +32,7 @@ public class OAuth2UserPrincipal implements OAuth2User {
         this.attributes = Map.copyOf(attributes);
     }
 
+    @Override
     public AppUserPrincipal delegate() {
         return principal;
     }

@@ -82,13 +82,23 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
                                         HttpServletResponse response,
                                         Authentication authentication) throws IOException {
 
-        if (!(authentication.getPrincipal() instanceof OAuth2UserPrincipal principal)) {
-            // Only reachable if the user service were replaced by one that
-            // returns a different principal type. Failing loudly beats issuing a
-            // token for something this code has not actually identified.
-            log.error("OAuth2 login produced an unexpected principal type: {}",
+        // LocalPrincipalHolder rather than one concrete wrapper. OIDC and plain
+        // OAuth2 produce different principal types, and matching only one of them
+        // is exactly what made Google sign-in fail — after the authentication had
+        // already been written to the session, leaving a half-signed-in browser.
+        if (!(authentication.getPrincipal() instanceof LocalPrincipalHolder principal)) {
+            // Reachable only if a user service is replaced by one that does not
+            // resolve a local account. Failing loudly beats issuing a token for
+            // something this code has not actually identified.
+            log.error("Provider login produced an unexpected principal type: {}. Both userService "
+                            + "and oidcUserService must return a LocalPrincipalHolder.",
                     authentication.getPrincipal().getClass().getName());
-            response.sendError(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+            // The session now holds an authentication this application cannot
+            // use. Clearing it prevents the half-signed-in state that produced a
+            // null @AuthenticationPrincipal on every page afterwards.
+            clearSession(request);
+            response.sendRedirect(request.getContextPath() + "/login?oauth2_error=principal_type");
             return;
         }
 
@@ -110,7 +120,7 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
      */
     private void completeBrowserLogin(HttpServletRequest request,
                                       HttpServletResponse response,
-                                      OAuth2UserPrincipal principal) throws IOException {
+                                      LocalPrincipalHolder principal) throws IOException {
 
         AppUserPrincipal appUser = principal.delegate();
 
@@ -133,7 +143,7 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
     /** The original behaviour: a token pair, and no session left behind. */
     private void completeApiLogin(HttpServletRequest request,
                                   HttpServletResponse response,
-                                  OAuth2UserPrincipal principal) throws IOException {
+                                  LocalPrincipalHolder principal) throws IOException {
 
         TokenResponse tokens = authService.issueForFederatedLogin(principal.delegate(), request);
 
@@ -162,6 +172,11 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
     }
 
     private void invalidateHandshakeSession(HttpServletRequest request) {
+        clearSession(request);
+    }
+
+    /** Drops whatever the handshake left behind, if anything. */
+    private void clearSession(HttpServletRequest request) {
         var session = request.getSession(false);
         if (session != null) session.invalidate();
     }
