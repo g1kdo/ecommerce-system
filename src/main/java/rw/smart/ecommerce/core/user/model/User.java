@@ -85,6 +85,36 @@ public class User {
     @Column(name = "enabled", nullable = false)
     private boolean enabled = true;
 
+    /**
+     * The shared secret behind this account's time-based second factor.
+     *
+     * Base32, and written only once the owner has proved they can produce a code
+     * from it — see {@code MfaServiceImpl.confirmEnrolment} for why saving it any
+     * earlier locks people out. Null for an account that has never enrolled.
+     *
+     * Stored in plain text, necessarily: unlike a password it has to be readable
+     * to verify a code, so hashing it would make it useless. That makes this
+     * column worth the same care as the password hashes beside it — anyone who
+     * can read the table can mint codes.
+     */
+    @Column(name = "mfa_secret", length = 64)
+    private String mfaSecret;
+
+    /**
+     * Separate from {@link #mfaSecret} being non-null on purpose. It is the flag
+     * that says enrolment was <em>completed</em>, so a half-finished setup leaves
+     * a secret nobody is challenged against rather than a factor the owner
+     * cannot satisfy.
+     */
+    // columnDefinition carries the DEFAULT, and it is load-bearing rather than
+    // decorative. A Java field initialiser only applies to rows this application
+    // inserts; Hibernate's ddl-auto=update would add a NOT NULL column with no
+    // default to a table that already has rows, and PostgreSQL rejects that
+    // outright - "column mfa_enabled contains null values" at startup. The
+    // default is what lets an existing database take this column.
+    @Column(name = "mfa_enabled", nullable = false, columnDefinition = "boolean not null default false")
+    private boolean mfaEnabled = false;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

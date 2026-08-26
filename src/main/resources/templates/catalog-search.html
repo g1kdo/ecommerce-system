@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: layout('Catalogue search', ~{::main})}" lang="en">
+<body>
+<main>
+    <div class="card">
+        <h1>Catalogue search over HTTP QUERY</h1>
+        <p class="lede">
+            This form does not build a query string. It sends the filter as a JSON body
+            using the <code>QUERY</code> method — safe and idempotent like
+            <code>GET</code>, with none of its length limit.
+        </p>
+
+        <div class="grid">
+            <div>
+                <label for="keyword">Keyword</label>
+                <input type="text" id="keyword" placeholder="name or SKU">
+            </div>
+            <div>
+                <label for="tags">Category tags</label>
+                <input type="text" id="tags" placeholder="comma separated">
+            </div>
+            <div>
+                <label for="minPrice">Minimum price</label>
+                <input type="number" id="minPrice" step="0.01" min="0">
+            </div>
+            <div>
+                <label for="maxPrice">Maximum price</label>
+                <input type="number" id="maxPrice" step="0.01" min="0">
+            </div>
+            <div>
+                <label for="stockStatus">Stock</label>
+                <select id="stockStatus">
+                    <option value="">Any</option>
+                    <option value="IN_STOCK">In stock</option>
+                    <option value="LOW_STOCK">Low stock</option>
+                    <option value="OUT_OF_STOCK">Out of stock</option>
+                </select>
+            </div>
+            <div>
+                <label for="sortField">Sort by</label>
+                <select id="sortField">
+                    <option value="name">Name</option>
+                    <option value="price">Price</option>
+                    <option value="createdAt">Newest</option>
+                    <option value="sku">SKU</option>
+                </select>
+            </div>
+            <div>
+                <label for="sortDirection">Direction</label>
+                <select id="sortDirection">
+                    <option value="ASC">Ascending</option>
+                    <option value="DESC">Descending</option>
+                </select>
+            </div>
+            <div>
+                <label for="size">Page size</label>
+                <input type="number" id="size" value="10" min="1" max="100">
+            </div>
+        </div>
+
+        <div class="row" style="margin-top:22px">
+            <button type="button" id="run">Send QUERY</button>
+            <button type="button" class="secondary" id="runGet">
+                Try the same URL with GET
+            </button>
+        </div>
+        <p class="muted" style="margin-top:10px">
+            The second button is there to show the difference: the path exists, but the
+            verb does not, so it answers <code>405</code> with an <code>Allow</code>
+            header rather than pretending the resource is missing.
+        </p>
+    </div>
+
+    <div class="card">
+        <h2 style="margin-top:0">Request body</h2>
+        <pre id="requestBody">{}</pre>
+
+        <h2>Response</h2>
+        <pre id="output">Press "Send QUERY".</pre>
+
+        <h2>Matches</h2>
+        <table>
+            <thead>
+            <tr><th>Name</th><th>SKU</th><th>Price</th><th>Stock</th></tr>
+            </thead>
+            <tbody id="results">
+            <tr><td colspan="4" class="muted">No search run yet.</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        const PATH = '/api/v1/products/search';
+
+        const requestBodyEl = document.getElementById('requestBody');
+        const outputEl = document.getElementById('output');
+        const resultsEl = document.getElementById('results');
+
+        function value(id) {
+            const raw = document.getElementById(id).value.trim();
+            return raw === '' ? null : raw;
+        }
+
+        // Only non-empty criteria are sent. An absent field means "do not filter on
+        // this", which is not the same as sending null and is a great deal easier
+        // to read in the printed body.
+        function buildFilter() {
+            const filter = {};
+            const keyword = value('keyword');
+            const tags = value('tags');
+            const minPrice = value('minPrice');
+            const maxPrice = value('maxPrice');
+            const stockStatus = value('stockStatus');
+            const size = value('size');
+
+            if (keyword) filter.keyword = keyword;
+            if (tags) filter.categoryTags = tags.split(',').map(t => t.trim()).filter(Boolean);
+            if (minPrice) filter.minPrice = Number(minPrice);
+            if (maxPrice) filter.maxPrice = Number(maxPrice);
+            if (stockStatus) filter.stockStatus = stockStatus;
+            if (size) filter.size = Number(size);
+
+            filter.sort = {
+                field: document.getElementById('sortField').value,
+                direction: document.getElementById('sortDirection').value
+            };
+            return filter;
+        }
+
+        function renderRows(page) {
+            resultsEl.innerHTML = '';
+            const rows = (page && page.content) || [];
+
+            if (rows.length === 0) {
+                resultsEl.innerHTML = '<tr><td colspan="4" class="muted">Nothing matched.</td></tr>';
+                return;
+            }
+
+            for (const product of rows) {
+                const tr = document.createElement('tr');
+                // textContent, never innerHTML: product names are operator-supplied
+                // data, and building markup out of them is how a catalogue entry
+                // becomes stored XSS.
+                for (const cell of [product.name, product.sku, product.price, product.stockQuantity]) {
+                    const td = document.createElement('td');
+                    td.textContent = cell === null || cell === undefined ? '—' : cell;
+                    tr.appendChild(td);
+                }
+                resultsEl.appendChild(tr);
+            }
+        }
+
+        async function send(method, body) {
+            outputEl.textContent = method + ' ' + PATH + '\n\nWaiting…';
+
+            const init = {
+                method: method,
+                headers: {'Accept': 'application/json'},
+                credentials: 'same-origin'
+            };
+            if (body !== undefined) {
+                init.headers['Content-Type'] = 'application/json';
+                init.body = body;
+            }
+
+            try {
+                // fetch() forbids only CONNECT, TRACE and TRACK, so QUERY is sent
+                // as written. Same origin, so there is no preflight - a
+                // cross-origin call would need QUERY in app.cors.allowed-methods.
+                const response = await fetch(PATH, init);
+                const text = await response.text();
+
+                let parsed = null;
+                let pretty = text;
+                try {
+                    parsed = JSON.parse(text);
+                    pretty = JSON.stringify(parsed, null, 2);
+                } catch (ignored) {
+                    // Not JSON. Print it as it came.
+                }
+
+                const allow = response.headers.get('Allow');
+                outputEl.textContent =
+                    method + ' ' + PATH + '\n' +
+                    'HTTP ' + response.status + ' ' + response.statusText +
+                    (allow ? '\nAllow: ' + allow : '') + '\n\n' + pretty;
+
+                renderRows(parsed && parsed.data);
+            } catch (error) {
+                outputEl.textContent = 'Request failed: ' + error;
+            }
+        }
+
+        document.getElementById('run').addEventListener('click', () => {
+            const body = JSON.stringify(buildFilter(), null, 2);
+            requestBodyEl.textContent = body;
+            send('QUERY', body);
+        });
+
+        document.getElementById('runGet').addEventListener('click', () => {
+            requestBodyEl.textContent = '(GET sends no body)';
+            send('GET');
+        });
+    </script>
+</main>
+</body>
+</html>

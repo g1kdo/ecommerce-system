@@ -108,7 +108,8 @@ public class MongoSecurityEventPublisher implements SecurityEventPublisher {
      */
     private String outcomeOf(SecurityEventType type) {
         return switch (type) {
-            case LOGIN_FAILURE, TOKEN_REJECTED, ACCESS_DENIED, OAUTH2_LOGIN_FAILURE -> "FAILURE";
+            case LOGIN_FAILURE, TOKEN_REJECTED, ACCESS_DENIED, OAUTH2_LOGIN_FAILURE,
+                 MFA_FAILED, MFA_ENROLMENT_FAILED -> "FAILURE";
             default -> "SUCCESS";
         };
     }

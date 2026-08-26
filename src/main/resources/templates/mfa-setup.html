@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: layout('Set up two-factor', ~{::main})}" lang="en">
+<body>
+<main class="narrow">
+    <div class="card">
+        <h1>Set up two-factor authentication</h1>
+        <p class="lede" th:text="'For ' + ${email}">For your account</p>
+
+        <div class="notice warn" th:if="${mandatory}">
+            Your role requires a second factor. You will not be able to reach the
+            dashboard until this is set up.
+        </div>
+        <div class="notice error" th:if="${error}" th:text="${error}"></div>
+
+        <p class="muted">
+            Scan this with Google Authenticator, 1Password, or any other TOTP app,
+            then enter the six-digit code it shows to confirm.
+        </p>
+
+        <div style="text-align:center;margin:20px 0" th:if="${qrCode}">
+            <!--
+              A data: URI, not a URL to an image endpoint. An image URL carrying an
+              un-enrolled TOTP secret would sit in browser history and in every
+              access log between here and the client, which is not where a shared
+              secret belongs.
+            -->
+            <img th:src="${qrCode}" alt="Two-factor setup QR code" width="220" height="220">
+        </div>
+
+        <div class="notice info" th:unless="${qrCode}">
+            The QR image could not be rendered. Enter the code below by hand instead —
+            it enrols exactly the same account.
+        </div>
+
+        <h2>Or enter this code manually</h2>
+        <p class="mono-secret" th:text="${manualSecret}">XXXX XXXX XXXX XXXX</p>
+        <p class="muted">
+            Spacing is for reading only; authenticator apps ignore it.
+        </p>
+
+        <form th:action="@{/mfa-setup}" method="post">
+            <label for="code">Six-digit code from your app</label>
+            <input type="text" id="code" name="code" inputmode="numeric"
+                   autocomplete="one-time-code" pattern="[0-9 ]{6,8}"
+                   maxlength="8" required autofocus>
+            <button class="block" type="submit">Confirm and continue</button>
+        </form>
+
+        <p class="muted" style="margin-top:20px">
+            Nothing is saved until this code is confirmed. If you close the page now,
+            your account is unchanged and you can start again.
+        </p>
+    </div>
+</main>
+</body>
+</html>

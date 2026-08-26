@@ -1,6 +1,7 @@
 package rw.smart.ecommerce.core.product.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -16,7 +17,10 @@ import rw.smart.ecommerce.core.category.model.Category;
 import rw.smart.ecommerce.core.inventory.model.Inventory;
 import rw.smart.ecommerce.core.product.model.Product;
 import rw.smart.ecommerce.utils.response.PageResponse;
+import rw.smart.ecommerce.core.category.dto.CategoryResponse;
+import rw.smart.ecommerce.core.category.service.CategoryTagService;
 import rw.smart.ecommerce.core.product.dto.ProductFilter;
+import rw.smart.ecommerce.core.product.dto.ProductQueryRequest;
 import rw.smart.ecommerce.core.product.dao.projection.LowStockProduct;
 import rw.smart.ecommerce.core.product.dto.LowStockResponse;
 import rw.smart.ecommerce.core.product.dto.ProductRequest;
@@ -34,6 +38,7 @@ import rw.smart.ecommerce.utils.exceptions.DuplicateResourceException;
 import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import java.util.Map;
@@ -44,7 +49,12 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductServiceImpl implements ProductService {
 
-    /** Anything at or below this many units is treated as needing a reorder. */
+    /**
+     * Anything at or below this many units is treated as needing a reorder.
+     *
+     * Shared by the reorder report and by StockStatus.LOW_STOCK in the catalogue
+     * query, so a product cannot be "low" in one view and not the other.
+     */
     private static final int DEFAULT_LOW_STOCK_THRESHOLD = 5;
 
     private final ProductRepository productRepository;
@@ -53,6 +63,7 @@ public class ProductServiceImpl implements ProductService {
     private final OrderItemRepository orderItemRepository;
     private final ReviewRepository reviewRepository;
     private final PaginationSupport pagination;
+    private final CategoryTagService categoryTagService;
 
     @Override
     // A new product changes the catalogue-shaped reports (category summary,
@@ -151,6 +162,61 @@ public class ProductServiceImpl implements ProductService {
 
         return PageResponse.from(products,
                 product -> ProductResponse.from(product, stockByProduct.getOrDefault(product.getId(), 0)));
+    }
+
+    /**
+     * The HTTP {@code QUERY} catalogue search.
+     *
+     * Deliberately not cached. {@code findById} is cached because one product is
+     * asked for repeatedly by the same key; a multi-criteria query has a key
+     * space the size of every combination of six optional filters, so a cache
+     * over it would evict itself before it ever served a hit and would only add
+     * memory pressure.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<ProductResponse> query(ProductQueryRequest request) {
+        ProductQueryRequest effective = request == null ? ProductQueryRequest.empty() : request;
+
+        // Resolved before the SQL runs, because the tags live in the document
+        // store and cannot be joined to. Null when no tags were asked for; an
+        // empty set when they were asked for and matched nothing, which the
+        // specification treats as "no products" rather than "no filter".
+        Collection<Long> tagCategoryIds = effective.hasTags()
+                ? categoryIdsCarryingAnyTag(effective.categoryTags())
+                : null;
+
+        Pageable pageable = pagination.forProducts(
+                effective.page(), effective.size(), effective.sortField(), effective.sortDirection());
+
+        Page<Product> products = productRepository.findAll(
+                ProductSpecifications.matching(effective, tagCategoryIds, DEFAULT_LOW_STOCK_THRESHOLD), pageable);
+
+        Map<Long, Integer> stockByProduct = stockFor(products.getContent());
+
+        return PageResponse.from(products,
+                product -> ProductResponse.from(product, stockByProduct.getOrDefault(product.getId(), 0)));
+    }
+
+    /**
+     * Categories carrying any of the requested tags.
+     *
+     * The union, not the intersection: tags overlap by design — that is what
+     * distinguishes them from a parent column — so asking for "seasonal" and
+     * "clearance" means either, the way a faceted filter behaves everywhere else.
+     *
+     * Tag reads degrade to empty when the document store is unreachable rather
+     * than failing, which is the contract {@code CategoryTagService} already
+     * states. The consequence here is honest and worth knowing: a tag filter
+     * silently matches nothing while Mongo is down, rather than silently matching
+     * everything.
+     */
+    private Collection<Long> categoryIdsCarryingAnyTag(List<String> tags) {
+        return tags.stream()
+                .filter(tag -> tag != null && !tag.isBlank())
+                .flatMap(tag -> categoryTagService.findCategoriesByTag(tag).stream())
+                .map(CategoryResponse::id)
+                .collect(Collectors.toSet());
     }
 
     @Override

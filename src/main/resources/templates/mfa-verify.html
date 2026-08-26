@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: layout('Two-factor verification', ~{::main})}" lang="en">
+<body>
+<main class="narrow">
+    <div class="card">
+        <h1>One more step</h1>
+        <p class="lede" th:text="'Signed in as ' + ${email}">Signed in</p>
+
+        <div class="notice error" th:if="${error}" th:text="${error}"></div>
+
+        <p class="muted">
+            Enter the current six-digit code from your authenticator app. Codes change
+            every 30 seconds.
+        </p>
+
+        <form th:action="@{/mfa-verify}" method="post">
+            <label for="code">Verification code</label>
+            <input type="text" id="code" name="code" inputmode="numeric"
+                   autocomplete="one-time-code" pattern="[0-9 ]{6,8}"
+                   maxlength="8" required autofocus>
+            <button class="block" type="submit">Verify</button>
+        </form>
+
+        <form th:action="@{/logout}" method="post" style="margin-top:14px">
+            <button class="secondary block" type="submit"
+                    style="margin-top:0">Sign out instead</button>
+        </form>
+
+        <p class="muted" style="margin-top:22px">
+            Your password has been accepted. Until this step is completed the session
+            can reach nothing protected — the flag that says otherwise lives on the
+            server, not in a cookie.
+        </p>
+    </div>
+</main>
+</body>
+</html>

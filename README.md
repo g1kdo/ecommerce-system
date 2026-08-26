@@ -73,6 +73,9 @@ not send a `WWW-Authenticate` challenge, precisely so that popup never appears.
 
 | | |
 |---|---|
+| Sign in | http://localhost:8080/login |
+| Dashboard (roles, MFA, live probes) | http://localhost:8080/dashboard |
+| Catalogue search over HTTP `QUERY` | http://localhost:8080/catalog |
 | Swagger UI | http://localhost:8080/swagger-ui.html |
 | OpenAPI document | http://localhost:8080/v3/api-docs |
 | GraphiQL | http://localhost:8080/graphiql |
@@ -121,7 +124,9 @@ src/main/java/rw/smart/ecommerce/
 │   ├── OpenApiConfig          -- document metadata + basicAuth scheme
 │   └── DataSeeder             -- sample data + bootstrap admin (non-prod only)
 ├── security/                  -- one concern, one package
-│   ├── SecurityConfig         -- three filter chains, method security, PasswordEncoder
+│   ├── SecurityConfig         -- API + CSRF-demo chains, method security, PasswordEncoder,
+│   │                             the request firewall (QUERY is allow-listed there)
+│   ├── WebUiSecurityConfig    -- the session-backed browser chain, @EnableMultiFactorAuthentication
 │   ├── AppUserDetailsService  -- users table -> Spring Security, + hash upgrade
 │   ├── AppUserPrincipal       -- carries the account id, so ownership needs no lookup
 │   ├── CorsSettings           -- app.cors.* binding
@@ -133,9 +138,11 @@ src/main/java/rw/smart/ecommerce/
 │   ├── abac/                  -- SecurityService (the @PreAuthorize target) + AbacProperties
 │   ├── oauth2/                -- CustomOAuth2UserService, success/failure handlers,
 │   │                             OAuth2SecurityConfig (conditional chain)
+│   ├── mfa/                   -- @EnableMultiFactorAuthentication + the config it imports,
+│   │                             MfaAuthenticationFilter, MfaService (TOTP), MfaSessionState
 │   └── audit/                 -- SecurityEvent + Mongo repository, publisher, writer,
 │                                 listener, ADMIN read endpoint
-├── core/<feature>/            -- auth, user, category, product, inventory, order,
+├── core/<feature>/            -- auth, ui, user, category, product, inventory, order,
 │                                 review, log, audit, report
 │   ├── model/                 -- JPA entities (or Mongo documents for review/log)
 │   ├── enums/                 -- plain constant lists
@@ -151,6 +158,14 @@ src/main/java/rw/smart/ecommerce/
     ├── aspect/                -- ExecutionTimeAspect (how long) +
     │                             MethodLoggingAspect (what) + LogSanitizer
     └── BsonValues
+
+src/main/java/rw/smart/ecommerce/config/http/
+    @HttpQuery + HttpQueryRequestCondition + the WebMvcRegistrations hook
+    -- what makes the HTTP QUERY verb mappable at all
+
+src/main/resources/templates/
+    layout.html (shared shell and the only stylesheet), login, mfa-setup,
+    mfa-verify, dashboard, catalog-search
 ```
 
 Each feature owns its whole vertical slice. There is **one controller per feature**, not
@@ -525,7 +540,7 @@ BCrypt is deliberately slow — ~95 ms per call. A bearer token skips that entir
 signature check is microseconds and the filter performs no database read. See the
 performance report §6.5.
 
-### Three filter chains, because CSRF is not a global setting
+### Four filter chains, because CSRF is not a global setting
 
 CSRF protection defends against exactly one thing: a credential the browser attaches to a
 cross-site request *by itself*. This application has both kinds of surface, so it has one
@@ -535,6 +550,7 @@ chain for each rather than an argument in a comment.
 |---|---|---|---|---|
 | 1 | `/api/v1/session/**` | yes | **on** | Cookie-authenticated. A forged cross-site POST would arrive authenticated; the token is the defence. |
 | 2 | `/oauth2/**`, `/login/**` | yes | **on** | The handshake must remember the `state` it sent across a redirect, and that comparison is only meaningful if the session holding it is not forgeable. |
+| 3 | the Thymeleaf pages | yes | **on** | Every form here is a state-changing POST authenticated by a cookie. This is also the only chain that can carry the MFA filter, because "this session presented a code" needs a session. |
 | last | everything else | no | **off** | Credentials travel in an `Authorization` header no browser attaches on its own. Nothing for a forged request to ride on. |
 
 Chain 1 is a demonstration surface and nothing else routes through it. `GET
@@ -545,6 +561,133 @@ then returns 403 without the `X-XSRF-TOKEN` header despite a perfectly valid ses
 which is the forged request being stopped.
 
 Chain 2 only exists when Google is configured — see below.
+
+The order is declared on each `@Bean`, not on the `@Configuration` class. `@Order` on a
+configuration sequences the class and says nothing about where its `SecurityFilterChain`
+lands; getting that wrong makes the API's catch-all swallow every UI path, and Spring
+Security refuses to start rather than let it happen silently.
+
+### The browser pages
+
+Server-rendered Thymeleaf, at `/login`, `/dashboard`, `/catalog`, `/mfa-setup` and
+`/mfa-verify`. They exist to make the security model *executable* rather than described:
+every claim on this page is a button that calls the real endpoint and prints the status
+code it got back.
+
+| Page | Shows |
+|---|---|
+| `/login` | credentials form, and **Sign in with Google** |
+| `/mfa-setup` | QR code and typeable secret for enrolment |
+| `/mfa-verify` | six-digit challenge |
+| `/dashboard` | principal id, role badge, auth provider, authorities, and probe buttons |
+| `/catalog` | interactive console for the HTTP `QUERY` search |
+
+The dashboard deliberately includes probes **expected to be refused**. `sec:authorize`
+hides what a caller cannot use, but hiding is presentation — those buttons call the
+endpoints anyway, so a 403 comes from the server and is visible as a 403.
+
+No CDN. One stylesheet in the layout fragment: pulling script and style from a
+third-party origin onto a page that renders an authenticated session is the wrong lesson
+to sit beside a CSRF discussion, and it keeps the pages working with no network. Search
+results are written with `textContent`, never `innerHTML` — product names are
+operator-supplied data, and building markup out of them is how a catalogue entry becomes
+stored XSS.
+
+### Multi-factor authentication
+
+```java
+@Configuration
+@EnableMultiFactorAuthentication(
+        protectedPaths     = {"/dashboard/**", "/catalog/**"},
+        mandatoryForRoles  = {UserRole.ADMIN, UserRole.STAFF})
+public class WebUiSecurityConfig { … }
+```
+
+Shaped after `@EnableWebSecurity`: it *imports* the infrastructure, so deleting the
+annotation deletes the feature and leaves nothing half-wired. Which paths are sensitive
+and which roles must carry a factor are attributes because both are business decisions,
+not implementation details.
+
+**TOTP, never a code sent somewhere.** A code that travels can be read at a mail provider
+or by whoever completes a SIM swap. A TOTP secret is exchanged once, at enrolment, and
+every code after that is computed on the device — there is nothing in transit to
+intercept.
+
+```
+sign in ──▶ MfaAuthenticationFilter
+            ├─ not a protected path              ──▶ through (or the challenge loops)
+            ├─ not authenticated                 ──▶ through; sign in comes first
+            ├─ session already verified          ──▶ through
+            ├─ not enrolled, role does not require it ──▶ through
+            ├─ not enrolled, role requires it    ──▶ 302 /mfa-setup
+            └─ enrolled                          ──▶ 302 /mfa-verify
+```
+
+Mandatory for `ADMIN` and `STAFF`; optional for `CUSTOMER`. Forcing a shopper to own an
+authenticator app before they can read their own order history would lock people out of a
+shop to protect what they are already looking at.
+
+Three details that each prevent a specific lockout or bypass:
+
+- **The secret is held in the session until its first code confirms it.** Saving it at
+  generation time locks out anyone whose scan failed — they would need a factor they
+  cannot produce in order to sign in and fix it.
+- **Revisiting `/mfa-setup` re-offers the held secret** rather than minting a new one,
+  or the authenticator ends up holding one the server has already forgotten.
+- **Signing out invalidates the session**, not just the authentication. The verified flag
+  lives there, so otherwise the next person at the same browser inherits a satisfied
+  second factor.
+
+The flag is a server-side session attribute, never a cookie. A client-held "MFA complete"
+value is one the client can set for itself.
+
+**Scope, stated rather than implied:** this guards the session-backed surface only. A
+bearer token from `POST /api/v1/auth/login` is unaffected, because there is no session to
+record the second factor in. Closing that means an `mfa` claim written at issue time and
+required by the authorization rules; it is not done, and it is listed under known gaps.
+
+### Catalogue search over HTTP QUERY
+
+```
+QUERY /api/v1/products/search
+Content-Type: application/json
+
+{"keyword":"headphones","categoryTags":["audio"],"maxPrice":250.00,
+ "stockStatus":"IN_STOCK","sort":{"field":"price","direction":"ASC"}}
+```
+
+| | `GET` | `POST` | `QUERY` |
+|---|---|---|---|
+| Body | undefined; may be dropped | ✅ | ✅ |
+| Safe / idempotent | ✅ | ❌ | ✅ |
+| Cacheable | ✅ | practically no | ✅ |
+| Length limit | ~2–8 KB of URL | none | none |
+
+`GET` is semantically right and structurally wrong — this filter has no bounded size, and
+exceeding a server's URL limit gives a 414 at best and a silent truncation at worst.
+`POST` is structurally right and semantically wrong: it tells every intermediary the
+request may change state, forfeiting caching and making a retry after a timeout unsafe.
+
+**`RequestMethod.QUERY` does not exist** in Spring Framework 7 — the enum is closed at
+eight constants — so this is mapped through `getCustomMethodCondition`, the extension
+point `RequestMethodsRequestCondition` would occupy if the constant existed. It works
+because Spring 7's `FrameworkServlet.service()` sends an unrecognised verb straight to
+the dispatcher instead of to `HttpServlet`, which would have answered `501`.
+
+Two things had to be widened deliberately:
+
+- **`StrictHttpFirewall`** rejects unknown methods *before* the chain runs, which showed
+  up as a bare 400 that looks like a mapping bug. The allow-list gains exactly one entry;
+  `setUnsafeAllowAnyHttpMethod()` is named for what it is, and `TRACE` stays out.
+- **The security matcher.** The catalogue rule is `GET`-only, so without an explicit
+  `QUERY` matcher the endpoint would quietly have demanded credentials to browse a shop.
+
+A wrong verb answers **405 with `Allow: QUERY`**. A custom-condition mismatch would
+otherwise surface as a 404 and send someone off checking a URL for a resource that exists.
+
+**The honest caveat:** `QUERY` is an IETF draft, not a published RFC. Intermediaries are
+not obliged to know it and some will refuse it outright — sound behind a known ingress,
+risky at an untested public edge. `GET /api/v1/products` remains for the simple case.
 
 ### CORS
 
@@ -766,8 +909,18 @@ could mint a token for any account — the same reasoning that removed the seede
 password in Phase 3. Startup fails loudly if it is missing or too short.
 
 Existing databases need `docs/sql/migration-phase4.sql`, which adds `auth_provider`,
-`provider_id` and `enabled` to `users`. Dev (`ddl-auto=update`) adds them by itself; prod
-runs `validate` and will refuse to start without them.
+`provider_id` and `enabled` to `users`, and `docs/sql/migration-phase5.sql`, which adds
+`mfa_secret` and `mfa_enabled`. Dev (`ddl-auto=update`) adds them by itself; prod runs
+`validate` and will refuse to start without them.
+
+`mfa_secret` is stored in plain text, and that is not an oversight: unlike a password it
+has to be readable to verify a code, so hashing it would make it useless. The consequence
+is worth being explicit about — anyone who can read that column can mint valid codes for
+that account, so it deserves the same protection as `password_hash`.
+
+Google sign-in stays optional. Leave the client credentials unset and the OAuth2 chain is
+not registered; the **Sign in with Google** button is then a 404, which is the honest
+outcome rather than a button that appears to work.
 
 ---
 
@@ -1030,7 +1183,7 @@ logging.level.org.hibernate.SQL_SLOW=WARN
 
 ### What the suite covers
 
-101 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
+132 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
 database, and `CategoryTagTest` also needs MongoDB — there is no embedded anything on the
 classpath. Create the database once:
 
@@ -1044,6 +1197,9 @@ createdb -U postgres smart_ecommerce_test_db
 | `ReportQueryIntegrationTest` | 14 | Every JPQL **and native** query executes and binds to its projection |
 | `CategoryTagTest` | 11 | Tags group categories, and the groups overlap the way a parent column cannot |
 | `UserSelfServiceTest` | 11 | A patch touches only what was sent, and self-service cannot grant a role |
+| `AbacRuleTest` | 11 | Ownership, resource state and the staff cancellation ceiling, against real rows |
+| `MfaFlowTest` | 9 | Who is challenged, that a secret is saved only once confirmed, and that signing out clears the flag |
+| `ProductQueryMethodTest` | 8 | A real `QUERY` request routes, filters combine, and a wrong verb is 405 |
 | `ReportGraphQLTest` | 8 | The GraphQL surface resolves, unselected panels cost nothing, both authorization paths refuse correctly |
 | `SeedPasswordTest` | 7 | No default password ships; a configured one is never logged |
 | `UserEndpointAuthorizationTest` | 7 | The `/me` override opens exactly two endpoints and nothing else, over real HTTP |
@@ -1071,6 +1227,16 @@ looking healthy until an administrator opened a monthly report.
 by *overriding* a class-level `@PreAuthorize`. If Spring ever resolved that the other way
 round, every admin endpoint on the controller would silently open to any signed-in
 customer.
+
+`ProductQueryMethodTest` dispatches an actual `QUERY` request rather than calling the
+service. The mapping is assembled from three separate pieces — a composed annotation, a
+custom `RequestCondition` and a `WebMvcRegistrations` hook — and any one of them being
+wrong produces a 404 at request time rather than a failure at startup. It also caught the
+`StrictHttpFirewall` rejection, which nothing short of a real request would have shown.
+
+`MfaFlowTest` checks the cases where getting it wrong means somebody cannot get in: a
+mandatory role that is never challenged, an optional user locked out of their own account,
+a secret persisted before it was confirmed, and a verified flag surviving a sign-out.
 
 `PaginationSupportInjectionTest` guards a failure with no compile error and no startup
 error: a lost `@Value` gives a page size of zero, which only surfaces at the first request
@@ -1107,44 +1273,54 @@ It seeds ~4 500 rows, prints a markdown table, and deletes what it created.
 
 Recorded rather than hidden:
 
-1. **Token revocation is per-instance.** The blacklist is an in-memory map, so a token
+1. **MFA does not cover the API.** The second factor is a session attribute, and the API
+   is stateless, so a bearer token from `POST /api/v1/auth/login` reaches every endpoint
+   without one — including for an `ADMIN`, for whom the browser flow makes it compulsory.
+   The token path is therefore the weaker of the two, which is the opposite of what the
+   annotation's name suggests. Closing it means writing an `mfa` claim at issue time and
+   requiring it in the ABAC rules.
+2. **TOTP codes can be replayed within their window.** There is no record of the last
+   consumed time step, so the same six digits are accepted twice inside the same 30
+   seconds. The exposure is bounded by that window — the same one an attacker would have
+   had to shoulder-surf the code in — but it is a real gap.
+3. **Token revocation is per-instance.** The blacklist is an in-memory map, so a token
    revoked on one replica stays valid on another until it expires by itself. The 15-minute
    access TTL is the real upper bound, not the logout call. Fixing it properly means shared
    state — Redis, or a revocation column read per request — which is outside the agreed
    dependency set.
-2. **Self-service password changes still take no "current password" field.** That was
+4. **Self-service password changes still take no "current password" field.** That was
    sound while Basic auth carried and verified the password on the same request. A bearer
    token does not, so a stolen access token can now change the account's password within
    its 15-minute window. The field should be added; it has not been.
-3. **No GraphQL depth or complexity limit**, and the report types made this worse rather
+5. **No GraphQL depth or complexity limit**, and the report types made this worse rather
    than better: one document can now ask for every panel at once. Restricting it to
    operators bounds who can do it, not what it costs.
-4. **`Product.relatedProducts` is not batched.** Selecting it across a catalogue page runs
+6. **`Product.relatedProducts` is not batched.** Selecting it across a catalogue page runs
    one self-join per product. `Category.tags` *is* batched; this one is documented as a
    detail-view field instead, because batching it means rewriting the bought-together
    query to group over a set of anchor products.
-5. **The Phase 3 indexes are unmeasured.** `migration-phase3.sql` adds eight, chosen from
+7. **The Phase 3 indexes are unmeasured.** `migration-phase3.sql` adds eight, chosen from
    what the new queries filter and group on, but they have not been through the
    before/after protocol the Phase 1 study used.
-6. **No concurrency test.** The conditional decrement is argued to be race-free because
+8. **No concurrency test.** The conditional decrement is argued to be race-free because
    check and take are one statement, and there is a pessimistic lock behind it. Neither
    claim is exercised under actual concurrent load.
-7. **Dev and test database passwords still live in the git-ignored `.properties` files.**
+9. **Dev and test database passwords still live in the git-ignored `.properties` files.**
    Nothing in the repository is a credential any more, but that is enforced by the ignore
    rule rather than by the files being safe. `prod` already reads `${DB_PASSWORD}` from the
    environment; giving `dev` and `test` the same treatment would make the files committable.
-8. **Category tags have no referential integrity.** They are document-store rows keyed by
+10. **Category tags have no referential integrity.** They are document-store rows keyed by
    a category id with no foreign key, so deletion is cleaned up explicitly and best effort.
    A tag document orphaned by a failed cleanup is invisible rather than harmful — the
    reverse lookup reads categories from PostgreSQL and simply finds nothing for that id —
    but nothing sweeps them up either.
-9. **The ABAC rules are tested directly, the endpoints guarding with them are not.**
+11. **The ABAC rules are tested directly, the endpoints guarding with them are not.**
    `AbacRuleTest` covers ownership, resource state and the cancellation ceiling against
    real rows, which is where a wrongly-permissive rule would otherwise hide. What is not
    covered is the wiring: no test asserts that `GET /api/v1/orders/{id}` actually answers
    403 to a stranger. A correct rule attached to the wrong method would pass everything
    here.
-10. **No login rate limiting.** `POST /api/v1/auth/login` records every failure to the
+12. **No login rate limiting.** `POST /api/v1/auth/login` records every failure to the
     audit trail, which makes credential stuffing *visible* after the fact, but nothing
     slows an attempt down while it is happening. The recorded client IP is the input a
     limiter would need; there is no limiter.

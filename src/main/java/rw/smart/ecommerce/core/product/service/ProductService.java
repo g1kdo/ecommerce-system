@@ -2,6 +2,7 @@ package rw.smart.ecommerce.core.product.service;
 
 import rw.smart.ecommerce.utils.response.PageResponse;
 import rw.smart.ecommerce.core.product.dto.ProductFilter;
+import rw.smart.ecommerce.core.product.dto.ProductQueryRequest;
 import rw.smart.ecommerce.core.product.dto.ProductRequest;
 import rw.smart.ecommerce.core.product.dto.LowStockResponse;
 import rw.smart.ecommerce.core.product.dto.ProductResponse;
@@ -23,6 +24,21 @@ public interface ProductService {
      */
     PageResponse<ProductResponse> browse(ProductFilter filter, Integer page, Integer size,
                                          String sortBy, String direction);
+
+    /**
+     * The catalogue query behind the HTTP {@code QUERY} endpoint.
+     *
+     * Everything {@link #browse} does, plus category tags and stock status, with
+     * paging and sorting carried in the same structure rather than alongside it.
+     * It is a separate method rather than four more parameters on {@code browse}
+     * because the two have different callers and different limits — one is bound
+     * by what fits in a URL and the other is not.
+     *
+     * Read-only and free of side effects, which is what makes {@code QUERY} the
+     * honest verb for it: safe and idempotent like {@code GET}, but able to carry
+     * a body.
+     */
+    PageResponse<ProductResponse> query(ProductQueryRequest request);
 
     /**
      * Reorder report: everything at or below {@code threshold} units, lowest
