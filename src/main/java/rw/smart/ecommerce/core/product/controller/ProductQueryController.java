@@ -2,6 +2,8 @@ package rw.smart.ecommerce.core.product.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -19,6 +21,8 @@ import rw.smart.ecommerce.core.product.dto.ProductResponse;
 import rw.smart.ecommerce.core.product.service.ProductService;
 import rw.smart.ecommerce.utils.response.PageResponse;
 import rw.smart.ecommerce.utils.response.StandardResponse;
+
+import java.io.IOException;
 
 /**
  * Catalogue search over the HTTP {@code QUERY} method.
@@ -117,11 +121,30 @@ public class ProductQueryController {
     @RequestMapping(path = PATH,
             method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT,
                     RequestMethod.PATCH, RequestMethod.DELETE})
-    public ResponseEntity<StandardResponse<Void>> methodNotAllowed() {
+    public ResponseEntity<StandardResponse<Void>> methodNotAllowed(HttpServletRequest request,
+                                                                   HttpServletResponse response)
+            throws IOException {
+
+        response.setHeader(HttpHeaders.ALLOW, HttpQueryRequestCondition.METHOD);
+
+        if (wantsHtml(request)) {
+            // Somebody typed the URL into a browser. Returning a JSON envelope it
+            // never asked for is a 406 with no body at all — less useful than the
+            // 404 this method exists to avoid. sendError re-dispatches to the
+            // error page, which explains a 405 in words.
+            response.sendError(HttpStatus.METHOD_NOT_ALLOWED.value());
+            return null;
+        }
+
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
-                .header(HttpHeaders.ALLOW, HttpQueryRequestCondition.METHOD)
                 .body(StandardResponse.error(HttpStatus.METHOD_NOT_ALLOWED,
                         "This endpoint is reached with the HTTP QUERY method. "
                                 + "Use GET /api/v1/products for the simple browse."));
+    }
+
+    /** A top-level browser navigation asks for HTML; an API client does not. */
+    private boolean wantsHtml(HttpServletRequest request) {
+        String accept = request.getHeader(HttpHeaders.ACCEPT);
+        return accept != null && accept.contains(MediaType.TEXT_HTML_VALUE);
     }
 }

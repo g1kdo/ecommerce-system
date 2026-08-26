@@ -942,6 +942,50 @@ Send your account e-mail and password using HTTP Basic authentication"* — a re
 nothing to do with what was clicked. Those paths are now explicitly permitted on that
 chain so an unconfigured deployment answers a plain **404**, which is the truth.
 
+#### OIDC and OAuth2 are different extension points
+
+The `google` registration requests the `openid` scope, which makes the flow **OpenID
+Connect**. Spring Security then consults `oidcUserService` and ignores `userService`
+entirely — they are not interchangeable, and assuming they were is what broke Google
+sign-in outright: the default `OidcUserService` ran, no local account was ever resolved,
+and the success handler was handed a `DefaultOidcUser` it could do nothing with.
+
+Both are now registered, and both end at `OAuth2AccountMapper`, so there is one definition
+of what linking an account means regardless of which flow arrives.
+
+The failure was worse than a failed login. `AbstractAuthenticationProcessingFilter` writes
+the authentication to the session *before* the success handler runs, so a rejected
+principal left the browser signed in as something no page could read — `@AuthenticationPrincipal
+AppUserPrincipal` resolved to `null` and every protected page threw. Two guards now close
+that:
+
+- The success handler **clears the session** when it cannot resolve a local account, rather
+  than leaving a half-signed-in browser behind.
+- `MfaAuthenticationFilter` **refuses** an authenticated request whose principal it does not
+  recognise, instead of falling through. That fall-through was a hole with two mouths: the
+  second factor was skipped entirely, *and* the page then failed with a stack trace.
+
+### The error page
+
+`templates/error.html` replaces the Whitelabel page for anything that accepts HTML. JSON
+clients are untouched — they keep the `StandardResponse` envelope from
+`GlobalExceptionHandler`, which is what they can parse.
+
+`/error` **must be permitted** in the security config. Since Spring Security 6 the filter
+chain runs on ERROR dispatches too, so a 404 raised for a browser is re-dispatched to
+`/error` and authorised again; left out, it matched `anyRequest().authenticated()` and every
+error a signed-out visitor could produce came back as a Basic-auth 401 instead of a page.
+
+No stack trace is rendered. An error page is shown to whoever triggered it, including
+someone probing, and a trace names internal classes, library versions and query shapes. The
+trace goes to the log.
+
+A failed Google handshake now redirects a browser to `/login?oauth2_error=<code>`, where the
+code is translated into something actionable — `authorization_request_not_found` becomes
+"the session was lost in between; the application restarted, the browser blocked the cookie,
+or the callback was opened again after the fact". The code is URL-encoded on the way in and
+rendered with `th:text` on the way out, because it is provider-supplied text.
+
 ---
 
 ## Data model
@@ -1203,7 +1247,7 @@ logging.level.org.hibernate.SQL_SLOW=WARN
 
 ### What the suite covers
 
-135 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
+142 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
 database, and `CategoryTagTest` also needs MongoDB — there is no embedded anything on the
 classpath. Create the database once:
 
@@ -1219,6 +1263,7 @@ createdb -U postgres smart_ecommerce_test_db
 | `UserSelfServiceTest` | 11 | A patch touches only what was sent, and self-service cannot grant a role |
 | `AbacRuleTest` | 11 | Ownership, resource state and the staff cancellation ceiling, against real rows |
 | `MfaFlowTest` | 9 | Who is challenged, that a secret is saved only once confirmed, and that signing out clears the flag |
+| `OidcPrincipalMappingTest` | 7 | Google's OIDC flow maps to a local account, and a principal this app cannot read is refused rather than waved past MFA |
 | `ProductQueryMethodTest` | 8 | A real `QUERY` request routes, filters combine, and a wrong verb is 405 |
 | `ReportGraphQLTest` | 8 | The GraphQL surface resolves, unselected panels cost nothing, both authorization paths refuse correctly |
 | `SeedPasswordTest` | 7 | No default password ships; a configured one is never logged |
@@ -1226,6 +1271,7 @@ createdb -U postgres smart_ecommerce_test_db
 | `OrderTransactionRollbackTest` | 6 | Checkout commits and rolls back as a unit; the shortfall audit survives the rollback |
 | `UserSearchQueryByExampleTest` | 6 | The Example probe matches on three fields, OR'd not AND'd |
 | `ProductCacheBehaviourTest` | 5 | `@Cacheable`, `@CachePut` and `@CacheEvict` do what they claim |
+| `WebUiApiAccessTest` | 3 | A session cookie alone stays refused by the API, and the dashboard's bearer token works without escalating the caller |
 | `MethodLoggingAspectTest` | 3 | The aspect advises the service layer, and a real password reaches no log line |
 | `PaginationSupportInjectionTest` | 3 | `@Value` survives Lombok's generated constructor |
 | `DataSeederCredentialsTest` | 2 | Seeding an empty database creates the admin with the configured password, hashed |

@@ -57,6 +57,11 @@ public class WebUiController {
     @GetMapping("/login")
     public String login(@RequestParam(required = false) String error,
                         @RequestParam(required = false) String logout,
+                        // The name is spelled out because the redirect that sets it
+                        // uses snake_case, matching the OAuth2 error codes it
+                        // carries. Relying on the parameter's Java name would bind
+                        // nothing and silently render no message at all.
+                        @RequestParam(name = "oauth2_error", required = false) String oauth2Error,
                         Model model) {
 
         // Whether Google is actually configured, so the page can say so instead
@@ -65,7 +70,11 @@ public class WebUiController {
         // the same question.
         model.addAttribute("googleEnabled", clientRegistrations.getIfAvailable() != null);
 
-        if (error != null) {
+        if ("session".equals(error)) {
+            // Not a credential failure. Something left the session holding an
+            // identity this application could not use, and it has been cleared.
+            model.addAttribute("error", "Your session could not be read and has been reset. Please sign in again.");
+        } else if (error != null) {
             // Deliberately vague, and for the same reason AppUserDetailsService
             // throws one message for both cases: distinguishing "no such account"
             // from "wrong password" turns this form into an account enumerator.
@@ -74,7 +83,40 @@ public class WebUiController {
         if (logout != null) {
             model.addAttribute("message", "You have been signed out.");
         }
+        if (oauth2Error != null) {
+            model.addAttribute("oauth2Error", describeOAuth2Failure(oauth2Error));
+        }
         return "login";
+    }
+
+    /**
+     * Turns a provider error code into something a person can act on.
+     *
+     * The codes are accurate and unhelpful — {@code authorization_request_not_found}
+     * describes a mechanism, not a mistake, and the reader's actual question is
+     * "what do I do now". Each branch answers that; anything unrecognised falls
+     * through to a generic message rather than echoing the raw code as advice.
+     */
+    private String describeOAuth2Failure(String code) {
+        return switch (code) {
+            case "authorization_request_not_found" -> """
+                    That sign-in attempt could not be matched to one this server started. \
+                    It usually means the session was lost in between - the application \
+                    restarted, the browser blocked the cookie, or the callback link was \
+                    opened again after the fact. Starting again normally works.""";
+            case "email_not_verified" -> """
+                    Google has not verified that e-mail address, so it cannot be used to \
+                    match an account here. Verify it with Google and try again.""";
+            case "account_disabled" -> "That account has been disabled. Contact an administrator.";
+            case "invalid_token_response", "invalid_id_token" -> """
+                    The response from Google could not be validated. If this persists, check \
+                    that the client id and secret belong to the same Google project.""";
+            case "principal_type" -> """
+                    Sign-in completed but the account could not be resolved locally. This is \
+                    a server-side configuration problem and has been logged.""";
+            case "access_denied" -> "You declined the permission request, so no account was shared.";
+            default -> "Google sign-in did not complete. Please try again.";
+        };
     }
 
     /**
