@@ -29,6 +29,7 @@
 	<properties>
 		<java.version>21</java.version>
 		<jjwt.version>0.12.6</jjwt.version>
+		<totp.version>1.7.1</totp.version>
 		<junit.version>6.0.3</junit.version>
 		<mockito.version>5.20.0</mockito.version>
 		<mongodb.version>5.6.5</mongodb.version>
@@ -62,6 +63,30 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-security</artifactId>
+		</dependency>
+		<!-- Server-rendered views for the security test dashboard. The API itself
+		     returns JSON and always will; these pages exist so the login, MFA and
+		     authorization flows can be exercised in a browser rather than
+		     reasoned about from a curl transcript. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-thymeleaf</artifactId>
+		</dependency>
+		<!-- Renders sec:authorize and sec:authentication in templates, so a page
+		     shows what the caller may actually do rather than showing everything
+		     and relying on the endpoint to refuse. -->
+		<dependency>
+			<groupId>org.thymeleaf.extras</groupId>
+			<artifactId>thymeleaf-extras-springsecurity6</artifactId>
+		</dependency>
+		<!-- RFC 6238 TOTP, plus the ZXing QR encoder for the enrolment page.
+		     Deliberately not an e-mail or SMS second factor: those leave the
+		     application, and a code that travels can be intercepted at a mail
+		     provider or through a SIM swap. This one never leaves the device. -->
+		<dependency>
+			<groupId>dev.samstevens.totp</groupId>
+			<artifactId>totp</artifactId>
+			<version>${totp.version}</version>
 		</dependency>
 		<!-- Google sign-in. The auto-configuration only registers a
 		     ClientRegistrationRepository when client credentials are present, so
