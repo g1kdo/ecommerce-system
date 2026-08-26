@@ -20,15 +20,19 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.firewall.HttpFirewall;
+import org.springframework.security.web.firewall.StrictHttpFirewall;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import rw.smart.ecommerce.config.http.HttpQueryRequestCondition;
 import rw.smart.ecommerce.security.abac.AbacProperties;
 import rw.smart.ecommerce.security.jwt.JwtAuthenticationFilter;
 import rw.smart.ecommerce.security.jwt.JwtProperties;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -174,6 +178,14 @@ public class SecurityConfig {
                         .requestMatchers(PUBLIC_AUTH_PATHS).permitAll()
                         // Browsing the catalogue must not require an account.
                         .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/categories/**").permitAll()
+                        // The same catalogue, reached with the QUERY method. This
+                        // needs its own line because the rule above is GET-only:
+                        // without it the search endpoint would fall through to
+                        // anyRequest().authenticated() and demand credentials to
+                        // browse a shop, which is not a failure anyone would
+                        // attribute to a missing matcher.
+                        .requestMatchers(HttpMethod.valueOf(HttpQueryRequestCondition.METHOD),
+                                "/api/v1/products/search").permitAll()
                         // GraphQL authorises per operation via @PreAuthorize on the
                         // controllers; a blanket rule here would either lock out
                         // public queries or wave admin mutations through.
@@ -195,6 +207,41 @@ public class SecurityConfig {
                         .accessDeniedHandler(accessDeniedHandler));
 
         return http.build();
+    }
+
+    /**
+     * Widens the request firewall by exactly one method.
+     *
+     * {@code StrictHttpFirewall} rejects any verb outside a fixed allow-list
+     * before the filter chain runs at all — a {@code QUERY} request was answered
+     * with a bare 400 and never reached a handler, which looks like a mapping
+     * bug and is not one. That check is doing its job: an unrecognised method is
+     * a common probe, and letting arbitrary verbs through to the dispatcher is
+     * how request smuggling and verb-tampering bypasses start.
+     *
+     * So the allow-list is extended rather than switched off. The seven names
+     * below are the firewall's own defaults; {@code QUERY} is the eighth and the
+     * only addition.
+     *
+     * Two things are deliberately <em>not</em> done here.
+     * {@code setUnsafeAllowAnyHttpMethod()} would remove the check entirely and
+     * is named for what it is. And {@code TRACE} stays absent, exactly as it is
+     * by default: it reflects the request back, including headers the browser
+     * attached itself, which is the basis of cross-site tracing.
+     */
+    @Bean
+    public HttpFirewall httpFirewall() {
+        StrictHttpFirewall firewall = new StrictHttpFirewall();
+        firewall.setAllowedHttpMethods(List.of(
+                HttpMethod.GET.name(),
+                HttpMethod.HEAD.name(),
+                HttpMethod.POST.name(),
+                HttpMethod.PUT.name(),
+                HttpMethod.PATCH.name(),
+                HttpMethod.DELETE.name(),
+                HttpMethod.OPTIONS.name(),
+                HttpQueryRequestCondition.METHOD));
+        return firewall;
     }
 
     /**
