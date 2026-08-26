@@ -5,13 +5,20 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.stereotype.Component;
 import rw.smart.ecommerce.core.auth.dto.TokenResponse;
 import rw.smart.ecommerce.core.auth.service.AuthService;
+import rw.smart.ecommerce.security.AppUserPrincipal;
 import rw.smart.ecommerce.utils.response.StandardResponse;
 
 import java.io.IOException;
@@ -19,32 +26,56 @@ import java.io.IOException;
 /**
  * What happens once Google has confirmed who the caller is.
  *
- * The handshake ends here holding an authenticated session on the OAuth2 chain.
- * That session is of no use to the rest of the application, which is stateless
- * and token-authenticated, so this exchanges it for the same token pair a
- * password login produces — through {@link AuthService}, not by assembling one
- * here, so there is only ever one definition of what a token contains.
+ * <h2>Two callers, two right answers</h2>
  *
- * <h2>Why the tokens are written into the body and not into a redirect</h2>
+ * The handshake ends the same way regardless of who started it, but what should
+ * happen next does not.
+ *
+ * A <b>browser</b> got here by clicking a link and following redirects. Handing
+ * it a JSON body is a dead end — the person is left looking at a token they
+ * cannot use and a page they did not ask for. What it needs is a session and a
+ * redirect into the application.
+ *
+ * A <b>programmatic client</b> that drove the handshake itself wants the token
+ * pair, and has no use for a session.
+ *
+ * The two are told apart by the {@code Accept} header, which a top-level browser
+ * navigation always sends as {@code text/html}.
+ *
+ * <h2>The principal is swapped on the browser path</h2>
+ *
+ * {@link OAuth2UserPrincipal} wraps the application's own principal so the
+ * OAuth2 filter gets the {@code OAuth2User} it insists on. Everything downstream
+ * — the MFA filter, the ABAC rules, {@code @AuthenticationPrincipal} on the
+ * controllers — expects an {@link AppUserPrincipal}. Storing the wrapper in the
+ * session would leave a Google session that the MFA filter silently waves
+ * through and a dashboard whose principal argument is null.
+ *
+ * So the wrapper is unwrapped before the context is saved, which is what makes a
+ * Google session genuinely indistinguishable from a password one.
+ *
+ * <h2>Why the tokens are never put in a redirect URL</h2>
  *
  * The convenient thing to do is redirect to the front end with the token in the
- * URL. It is also how tokens end up in browser history, in the {@code Referer}
- * header sent to the next site visited, in reverse-proxy access logs and in
- * anything that samples URLs for analytics — all of them places a credential
- * cannot be recalled from. A redirect target is therefore deliberately not
- * offered as an option, rather than offered with a warning attached.
- *
- * The session created for the handshake is invalidated on the way out: it has
- * served its only purpose, and leaving it alive would mean a Google sign-in
- * quietly produced a second, cookie-shaped credential nobody asked for.
+ * query string. It is also how tokens end up in browser history, in the
+ * {@code Referer} sent to the next site visited, in reverse-proxy access logs and
+ * in anything that samples URLs for analytics — none of them places a credential
+ * can be recalled from. A redirect target is therefore not offered at all, rather
+ * than offered with a warning attached.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
 
+    /** Where a browser lands. The MFA filter intercepts from here if it must. */
+    private static final String BROWSER_LANDING_URL = "/dashboard";
+
     private final AuthService authService;
     private final ObjectMapper objectMapper;
+
+    private final SecurityContextRepository securityContextRepository =
+            new HttpSessionSecurityContextRepository();
 
     @Override
     public void onAuthenticationSuccess(HttpServletRequest request,
@@ -61,6 +92,49 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
             return;
         }
 
+        if (wantsHtml(request)) {
+            completeBrowserLogin(request, response, principal);
+            return;
+        }
+
+        completeApiLogin(request, response, principal);
+    }
+
+    /**
+     * Keeps the session, replaces the principal with the application's own, and
+     * redirects into the UI.
+     *
+     * No token is minted here. The dashboard mints one for itself once the
+     * session has cleared any second factor, so a Google sign-in cannot hand out
+     * an API credential before MFA has been satisfied.
+     */
+    private void completeBrowserLogin(HttpServletRequest request,
+                                      HttpServletResponse response,
+                                      OAuth2UserPrincipal principal) throws IOException {
+
+        AppUserPrincipal appUser = principal.delegate();
+
+        UsernamePasswordAuthenticationToken authenticated =
+                UsernamePasswordAuthenticationToken.authenticated(
+                        appUser, null, appUser.getAuthorities());
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authenticated);
+        SecurityContextHolder.setContext(context);
+        // Saved explicitly. The chain has already run its context-persistence
+        // filter by the time a success handler executes, so setting the holder
+        // alone would be forgotten the moment this request ends.
+        securityContextRepository.saveContext(context, request, response);
+
+        log.info("Google sign-in completed for {}; redirecting to the dashboard", appUser.getEmail());
+        response.sendRedirect(request.getContextPath() + BROWSER_LANDING_URL);
+    }
+
+    /** The original behaviour: a token pair, and no session left behind. */
+    private void completeApiLogin(HttpServletRequest request,
+                                  HttpServletResponse response,
+                                  OAuth2UserPrincipal principal) throws IOException {
+
         TokenResponse tokens = authService.issueForFederatedLogin(principal.delegate(), request);
 
         invalidateHandshakeSession(request);
@@ -72,6 +146,19 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
         // need a special case for the one response that arrives after a redirect.
         objectMapper.writeValue(response.getWriter(),
                 StandardResponse.ok("Signed in with Google successfully", tokens));
+    }
+
+    /**
+     * A top-level browser navigation asks for HTML; an API client asks for JSON,
+     * or for anything.
+     *
+     * Checked as a substring rather than by parsing the header, because the
+     * question is only "did a browser navigate here". A client that genuinely
+     * wants HTML and a token is not a case worth designing for.
+     */
+    private boolean wantsHtml(HttpServletRequest request) {
+        String accept = request.getHeader(HttpHeaders.ACCEPT);
+        return accept != null && accept.contains(MediaType.TEXT_HTML_VALUE);
     }
 
     private void invalidateHandshakeSession(HttpServletRequest request) {

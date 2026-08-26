@@ -117,13 +117,31 @@
 
         <h2>Result</h2>
         <pre id="output">Press a button above.</pre>
+
+        <p class="muted" style="margin-top:14px">
+            These calls send <code>Authorization: Bearer …</code> and deliberately
+            <em>no</em> cookie. The API is stateless, so it never reads the session — a
+            bearer token is the only thing that authenticates it, and this page holds one
+            minted for this render. It expires in
+            <span th:text="${apiTokenExpiresIn}">900</span> seconds; reload to get another.
+        </p>
     </div>
 
-    <script>
-        // No framework, and no CSRF token needed: every probe here is a GET, which
-        // is safe and idempotent and therefore outside what CSRF guards. A probe
-        // that changed something would need the token, and that is precisely the
-        // distinction the /api/v1/session demo endpoints exist to show.
+    <script th:inline="javascript">
+        // The session cookie is useless here, and that is by design: the API chain
+        // is stateless, so Spring Security installs a NullSecurityContextRepository
+        // and never reads the session. Teaching it to would be the shorter fix and
+        // would open a CSRF hole, because that chain has CSRF disabled precisely
+        // because it carries no ambient credential.
+        //
+        // So the page authenticates the way any other API client does - with a
+        // bearer token, minted for this render by a handler that sits behind the
+        // MFA filter.
+        const API_TOKEN = /*[[${apiToken}]]*/ '';
+
+        // credentials: 'omit' rather than 'same-origin'. Not sending the cookie is
+        // the point: it proves the calls below are authenticated by the token
+        // alone, exactly as an external client would be.
         const output = document.getElementById('output');
 
         document.querySelectorAll('button[data-url]').forEach(button => {
@@ -134,8 +152,11 @@
                 try {
                     const response = await fetch(url, {
                         method: button.dataset.method,
-                        headers: {'Accept': 'application/json'},
-                        credentials: 'same-origin'
+                        headers: {
+                            'Accept': 'application/json',
+                            'Authorization': 'Bearer ' + API_TOKEN
+                        },
+                        credentials: 'omit'
                     });
                     const body = await response.text();
                     let pretty = body;

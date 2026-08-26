@@ -586,6 +586,20 @@ The dashboard deliberately includes probes **expected to be refused**. `sec:auth
 hides what a caller cannot use, but hiding is presentation — those buttons call the
 endpoints anyway, so a 403 comes from the server and is visible as a 403.
 
+**The probes send a bearer token, not the session cookie**, and that is forced rather than
+stylistic. The API chain is stateless, which means Spring Security installs a
+`NullSecurityContextRepository` there and never reads the session — a page that sent only
+its cookie would be refused by every endpoint it offered. Teaching that chain to read
+sessions would be the shorter fix and the wrong one: it has CSRF disabled precisely
+because it carries no ambient credential, so accepting a cookie would let any origin drive
+a signed-in user's browser against it.
+
+So `/dashboard` mints a short-lived token for each render and the page uses that, with
+`credentials: 'omit'` so the cookie is demonstrably not what authenticates the call. The
+token is minted in a handler that sits *behind* the MFA filter, so a session that has not
+cleared its second factor never receives one, and it carries the caller's own role — a
+`CUSTOMER` holding it still gets 403 from `/api/v1/users`.
+
 No CDN. One stylesheet in the layout fragment: pulling script and style from a
 third-party origin onto a page that renders an authenticated session is the wrong lesson
 to sit beside a CSRF discussion, and it keeps the pages working with no network. Search
@@ -919,8 +933,14 @@ is worth being explicit about — anyone who can read that column can mint valid
 that account, so it deserves the same protection as `password_hash`.
 
 Google sign-in stays optional. Leave the client credentials unset and the OAuth2 chain is
-not registered; the **Sign in with Google** button is then a 404, which is the honest
-outcome rather than a button that appears to work.
+not registered, and the login page says so in place of the button rather than offering one
+that leads nowhere.
+
+That mattered more than it looks. With the chain absent, `/oauth2/authorization/google`
+fell through to the stateless API's catch-all and came back as *"Authentication required.
+Send your account e-mail and password using HTTP Basic authentication"* — a reply with
+nothing to do with what was clicked. Those paths are now explicitly permitted on that
+chain so an unconfigured deployment answers a plain **404**, which is the truth.
 
 ---
 
@@ -1183,7 +1203,7 @@ logging.level.org.hibernate.SQL_SLOW=WARN
 
 ### What the suite covers
 
-132 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
+135 tests. All but the `SeedPassword` and `LogSanitizer` ones need a real PostgreSQL
 database, and `CategoryTagTest` also needs MongoDB — there is no embedded anything on the
 classpath. Create the database once:
 
@@ -1324,3 +1344,9 @@ Recorded rather than hidden:
     audit trail, which makes credential stuffing *visible* after the fact, but nothing
     slows an attempt down while it is happening. The recorded client IP is the input a
     limiter would need; there is no limiter.
+13. **`MethodLoggingAspectTest` is intermittently flaky.** It streams over Logback
+    `ListAppender`'s plain `ArrayList` while the async access-log and security-event
+    threads are still appending to it, so a full-suite run occasionally fails with a
+    `ConcurrentModificationException` raised inside the test's own assertion helper — not
+    in the aspect. It passes in isolation and on re-run. The fix is to copy the list
+    under a lock before asserting on it.
