@@ -17,9 +17,14 @@
 ALTER TABLE Users
     ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(20) NOT NULL DEFAULT 'LOCAL';
 
-ALTER TABLE Users
-    ADD CONSTRAINT ck_users_auth_provider
-        CHECK (auth_provider IN ('LOCAL', 'GOOGLE'));
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_users_auth_provider') THEN
+        ALTER TABLE Users
+            ADD CONSTRAINT ck_users_auth_provider
+                CHECK (auth_provider IN ('LOCAL', 'GOOGLE'));
+    END IF;
+END $$;
 
 -- The provider's own subject identifier. Null for local accounts, and not made
 -- unique on its own: the same subject id from two providers would be a
@@ -38,7 +43,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_users_provider
 ALTER TABLE Users
     ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE;
 
--- STAFF joins ADMIN and CUSTOMER. Phase 2 added the role column without a CHECK
--- constraint; this widens the enum on the application side only, so there is
--- nothing to relax here - the line is a note for anyone diffing the two.
--- Roles in use: ADMIN, CUSTOMER, STAFF.
+-- STAFF joins ADMIN and CUSTOMER. Some databases still carry the original
+-- Phase 2 CHECK constraint that allows only ADMIN/CUSTOMER, so relax it here.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_users_role') THEN
+        ALTER TABLE Users DROP CONSTRAINT ck_users_role;
+    END IF;
+
+    ALTER TABLE Users
+        ADD CONSTRAINT ck_users_role
+            CHECK (role IN ('ADMIN', 'CUSTOMER', 'STAFF'));
+END $$;
