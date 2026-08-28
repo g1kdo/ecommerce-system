@@ -178,6 +178,35 @@ public final class ReportDtos {
         }
     }
 
+    /**
+     * Five independent aggregates, resolved together.
+     *
+     * The point of the composite is latency, not convenience: an operator's
+     * dashboard previously issued five sequential HTTP calls, so its wall time
+     * was the <em>sum</em> of five database round trips. Fanned out across the
+     * report executor it is the <em>maximum</em> of them. See
+     * {@code ReportServiceImpl.dashboard}.
+     *
+     * {@code partial} is the honest half of that design. A fan-out has five ways
+     * to fail instead of one, and refusing the whole dashboard because the
+     * lapsed-customer query timed out would make it less useful than the five
+     * calls it replaces. A section that failed comes back empty and this flag is
+     * true, so the page can say which panel is missing rather than showing a
+     * zero that looks like a measurement.
+     */
+    public record DashboardResponse(
+            String from,
+            String to,
+            long elapsedMs,
+            boolean partial,
+            BigDecimal totalRevenue,
+            java.util.List<DailySalesResponse> dailySales,
+            java.util.List<OrderStatusResponse> ordersByStatus,
+            java.util.List<TopProductResponse> topProducts,
+            java.util.List<CategoryRevenueResponse> revenueByCategory,
+            java.util.List<CustomerSpendResponse> topCustomers) {
+    }
+
     private static BigDecimal zeroIfNull(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value;
     }

@@ -3,6 +3,7 @@ package rw.smart.ecommerce.core.report.service;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.CategoryRevenueResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.CategorySummaryResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.CustomerSpendResponse;
+import rw.smart.ecommerce.core.report.dto.ReportDtos.DashboardResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.DailySalesResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.MissedDemandResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.OrderStatusResponse;
@@ -49,4 +50,14 @@ public interface ReportService {
 
     /** Checkouts refused for want of stock, aggregated per product. */
     List<MissedDemandResponse> missedDemand(LocalDate since, Integer limit);
+
+    /**
+     * Five of the reports above, resolved concurrently.
+     *
+     * Exists for latency rather than convenience. The five queries are
+     * independent and database-bound, so run serially the cost is their sum and
+     * run in parallel it is their maximum. Degrades to a partial result rather
+     * than failing whole — see {@link DashboardResponse#partial()}.
+     */
+    DashboardResponse dashboard(LocalDate from, LocalDate to, Integer limit);
 }
