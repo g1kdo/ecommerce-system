@@ -20,6 +20,14 @@ JDBC statements a request costs, what aggregating in the database saves over agg
 in Java, and what the caches are worth. It also reports one negative result, and one
 measurement that had to be thrown away for being invalid.
 
+**Section 12 is new in Phase 5** and measures the threads rather than the queries: which
+concurrent counter a hot path should use, what a connection costs when the pool has to
+open one, what the parallel report fan-out saves, what the token-bucket limiter costs a
+request it permits, and what moving the order side effects off the request thread is
+worth. It reports one negative result — a case where the fan-out is slower — and is
+explicit that it contains no throughput or percentile figures, because an in-process
+JUnit harness cannot produce them.
+
 If you read one thing, read [§6.5](#65-the-finding-that-dominates-both-authentication-cost):
 authentication now costs ~95 ms on every authenticated request, which is larger than any
 transport difference measured here.
@@ -942,3 +950,259 @@ and it still saves less per request than not re-verifying the password on every 
 **The dominant cost is rarely the query** — which is what §7 concluded about connection
 setup in Phase 1, and what §6.5 concluded about authentication in Phase 2. Three phases,
 three different dominant costs, and none of them an index.
+
+---
+
+## 12. Phase 5 — concurrency, connection pooling and throttling
+
+Section 11 measured how the application asks the database for data. This section
+measures what it does with the threads it has: what it stops making the customer wait
+for, what a connection costs when the pool has to open one, what a token bucket costs a
+request it allows, and which concurrent structure a hot counter should be.
+
+Everything below is **measured**, by a harness committed alongside it —
+[`Phase5BenchmarkTest`](../src/test/java/rw/smart/ecommerce/performance/Phase5BenchmarkTest.java).
+Run it yourself:
+
+```bash
+./mvnw -o test -Dtest=Phase5BenchmarkTest -Dbenchmark=true
+```
+
+It seeds ~1 300 rows into `smart_ecommerce_test_db`, measures, prints the markdown table
+below, and deletes what it created. Three separate runs were taken; every figure here is
+reported as the range across those three, because two of the five measurements have a
+spread wide enough that a single number would be a claim the data does not support.
+
+### 12.1 Read this before the table
+
+Two warnings, in the spirit of [§11.1](#111-read-this-before-the-table).
+
+**PostgreSQL and MongoDB are on localhost.** That flatters everything asynchronous here.
+The whole case for moving the audit write off the request thread is that it is a network
+round trip; over loopback that round trip is tens of microseconds, and the saving is
+correspondingly tiny in absolute terms. On a managed database in another availability
+zone it is one to five milliseconds, and the same code saves fifty to a hundred times
+more. §12.5 says exactly how much this measurement is and is not worth.
+
+**Nothing here is a throughput or a percentile.** Those need a load generator driving a
+running server with a profiler attached, and this harness is an in-process JUnit test.
+The procedure for producing them is in the README under *Load testing and profiling*;
+the numbers it would produce are not in this document, and no figure below should be
+read as one.
+
+Environment is the machine from [§2](#2-methodology) — 12th Gen Core i7-1255U (12 logical
+cores), PostgreSQL 18.1, MongoDB on localhost, JDK 21, Spring Boot 4.1.0. Dataset: 120
+products in 3 categories, 300 orders, 900 order lines. Each figure is the median of 5
+timed runs after one warm-up, and the range is across three whole runs of the harness.
+
+### 12.2 Headline results
+
+| # | Measurement | Before | After | Change |
+|---|---|---:|---:|---|
+| A | Hot counter, 16 threads × 200 000 increments — `synchronized` vs `LongAdder` | 466–597 ms | **11.0–12.5 ms** | **41–48× faster** |
+| B | Same load — `AtomicLong` vs `LongAdder` | 127–157 ms | **11.0–12.5 ms** | **10.6–12.9× faster** |
+| C | Borrowing a database connection — cold connect vs warm pool | 48.8–71.0 ms | **15–26 µs** | **~2 000–4 600×** |
+| D | Dashboard, 6 aggregates, cold cache — sequential vs fanned out | 34.9–66.1 ms | **17.9–46.4 ms** | **1.4–2.4× faster** |
+| E | Dashboard, same six, **warm cache** | 1.06–3.79 ms | 1.30–2.56 ms | **0.8–1.5× — see §12.6** |
+| F | Order side effects — cost to the request thread | 24–50 µs | **4–8 µs** | **6–10× less latency** |
+| G | Rate limiter — cost to a request it permits | 0 ns | **320–380 ns** | the price of the protection |
+
+D and F are the two that a real deployment would see much larger, for the localhost
+reason above. E is a negative result and is reported as one.
+
+### 12.3 A and B — the counter, and why it is not an `AtomicLong`
+
+Sixteen threads, 200 000 increments each, on one counter, three ways.
+
+| Structure | Run 1 | Run 2 | Run 3 | ns/op |
+|---|---:|---:|---:|---:|
+| `synchronized` long | 465.5 ms | 596.7 ms | 492.8 ms | 145–187 |
+| `AtomicLong` | 141.9 ms | 157.5 ms | 126.9 ms | 40–49 |
+| **`LongAdder`** | **11.0 ms** | **12.5 ms** | **11.9 ms** | **3.4–3.9** |
+
+The `synchronized` row is not a straw man. It is what the obvious fix for a lost-update
+bug looks like, and somebody reaching for it would be right that it is *correct* — it is
+simply forty times slower than the structure that is also correct.
+
+The `AtomicLong` row is the interesting one, because a compare-and-swap counter is
+usually where the reasoning stops. It is three to four times faster than a monitor and
+still **eleven times slower** than `LongAdder`, and the reason is that all sixteen
+threads are CAS-ing the same word on the same cache line: every increment invalidates
+that line in fifteen other cores' caches, and under contention most CAS attempts fail
+and retry. `LongAdder` gives each contending thread its own cell, so the increments stop
+touching each other; the cost is that `sum()` walks the cells and is not an atomic
+snapshot.
+
+That trade is exactly right for these counters — written on every order, read only when
+somebody opens a dashboard — and exactly wrong for something read as a condition on the
+hot path, which is why the low-stock gauge in `SalesAnalyticsService` is an
+`AtomicInteger` and the order counters are not. Both structures are in the same class,
+chosen per field rather than per project.
+
+This is the one measurement in section 12 that is pure JVM: no database, no network,
+nothing on localhost flattering it. It transfers.
+
+### 12.4 C — what a connection costs when the pool has to open one
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Cold physical connect | 49.3 ms | 71.0 ms | 48.8 ms |
+| From the warm pool | 26 µs | 15 µs | 16 µs |
+
+Roughly **fifty milliseconds** to open a PostgreSQL connection — TCP handshake, backend
+process fork, authentication — against **fifteen to twenty-six microseconds** to be
+handed one that already exists. This is the same phenomenon Phase 1 measured at ~96 ms
+per call before pooling existed at all ([§7](#7-the-dominant-cost-is-not-a-missing-index)),
+and it is the whole argument for `minimum-idle = maximum-pool-size`.
+
+A variable-size pool does not avoid this cost, it **defers** it. The pool shrinks during
+a quiet period, and then the first requests of the next burst each pay fifty
+milliseconds — which is to say, the cost lands precisely when load is rising and the
+system can least absorb it. A fixed pool pays it once, at startup, where nobody is
+waiting.
+
+Two things this measurement does **not** show, stated so the table is not over-read:
+
+1. **It does not measure pool starvation.** The `connection-timeout` reduction from
+   20 000 ms to 3 000 ms is a correctness fix — the pool would wait longer for a
+   connection than `placeOrder`'s 15-second transaction timeout allows — and its effect
+   only appears when the pool is exhausted, which this harness does not arrange. The
+   argument for it is in [§12.8](#128-what-phase-5-did-not-measure), not in this table.
+2. **The ratio is unstable and should not be quoted.** 1 889×, 4 641× and 3 030× across
+   three runs: the numerator varies with whatever the OS is doing and the denominator is
+   in the tens of microseconds, so the quotient is noise amplified. The two absolute
+   figures are the result; the ratio is an artefact of dividing them.
+
+### 12.5 F — the order side effects
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Three listeners, inline on the calling thread | 37 µs | 24 µs | 50 µs |
+| Handed to `eventExecutor` | 4 µs | 4 µs | 8 µs |
+
+Six to ten times less latency on the request thread — and the honest headline is that
+**this is 20 to 42 microseconds**, which is nothing.
+
+It is nothing *here*, and here is a machine with MongoDB on loopback. The dominant term
+in the inline figure is the audit document insert, and its cost is a network round trip.
+Over loopback that is tens of microseconds. Against a managed MongoDB in the same region
+it is one to five milliseconds, and the same code with the same structure moves 1–5 ms
+off every checkout instead of 30 µs. The optimisation is sized by the network it is
+deployed on, and this network is the best case for the unoptimised version.
+
+This is the identical pattern to [§11.1](#111-read-this-before-the-table): the structural
+claim is sound and the laptop cannot make it hurt. The difference is that §11 had a
+statement count to fall back on. Here the equivalent machine-independent fact is simply
+that **the request thread performs zero network round trips for side effects where it
+previously performed one**, which is true regardless of what that round trip costs.
+
+The table also carries a second row that is deliberately not an improvement:
+
+> Order side effects — total work done: 37 µs → 37 µs, *unchanged; it moved off the
+> request thread*
+
+The work did not get cheaper. It got moved. Under sustained load the event pool must
+keep up, and when it cannot, `CallerRunsPolicy` hands the cost straight back to the
+submitting thread — by design, as back-pressure. A report claiming this as free
+throughput would be wrong.
+
+### 12.6 D and E — the dashboard fan-out, including where it loses
+
+**Cold cache**, which is what an operator hits after five minutes away:
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Six calls, sequential | 54.6 ms | 34.9 ms | 66.1 ms |
+| One call, fanned out | 22.6 ms | 17.9 ms | 46.4 ms |
+| Speedup | 2.42× | 1.95× | 1.42× |
+
+Faster in every run, by a factor that ranges from 1.4 to 2.4. Note that it is nowhere
+near 6× despite fanning out six queries: the queries are not equal in cost, so the
+parallel time is bounded by the slowest one, and Amdahl applies to the serialised
+remainder — the executor hand-off, the join, and whatever contention six concurrent
+statements create on a single local PostgreSQL instance.
+
+**Warm cache**, which is what a dashboard being refreshed hits:
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Six calls, sequential | 2.07 ms | 1.06 ms | 3.79 ms |
+| One call, fanned out | 1.37 ms | 1.30 ms | 2.56 ms |
+| Speedup | 1.52× | **0.81×** | 1.48× |
+
+**In run 2 the fan-out was slower**, and that is a real result rather than a bad sample.
+On a warm cache each of the six calls is a Caffeine lookup costing a fraction of a
+microsecond. Submitting six tasks to an executor, waiting on `allOf` and joining six
+futures costs more than that. The fan-out is not free, and when the work it parallelises
+is small enough, the overhead is the whole cost.
+
+This is worth stating plainly because it bounds the optimisation rather than undermining
+it. The fan-out is for the cold path, which is where the milliseconds are; on the warm
+path it is somewhere between a small win and a small loss, and either is invisible next
+to the ~95 ms authentication cost from [§6.5](#65-the-finding-that-dominates-both-authentication-cost)
+that the same request also pays. It was not made conditional on cache state, because a
+branch that guessed wrong would be worse than either.
+
+### 12.7 G — what the rate limiter costs the requests it allows
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Bucket consumption alone | 68 ns | 72 ns | 81 ns |
+| Full registry path — map lookup, bucket, counters | 319 ns | 382 ns | 339 ns |
+
+A permitted request pays about **a third of a microsecond**. The registry's own share —
+the `ConcurrentHashMap` lookup, the `lastSeen` write and two `LongAdder` increments — is
+roughly 250 ns of that, four times the bucket itself, which is the part worth knowing
+before anyone reaches for a more elaborate key.
+
+The comparison that decides whether this is worth having is not against zero. It is
+against the ~95 ms BCrypt verification that [§6.5](#65-the-finding-that-dominates-both-authentication-cost)
+identified as the single largest per-request cost in this system. The limiter is
+**roughly 300 000 times cheaper than one authentication attempt**, and it exists
+specifically to stop an attacker from making the server perform unbounded numbers of
+them. A tenth of a microsecond to cap that at five a minute is not a close call.
+
+The corollary is the design decision in `RateLimitFilter`: the limiter runs *before* the
+security chain. Had it run inside — where it could have keyed on the authenticated
+principal and avoided the shared-NAT problem — every refused login would first have cost
+its 95 ms of BCrypt, and the limiter would have been protecting the resource by spending
+it.
+
+### 12.8 What Phase 5 did not measure
+
+Stated so the gaps are not mistaken for results.
+
+1. **No throughput, no percentiles, no CPU or heap figures.** Every number above is
+   in-process wall time from a JUnit harness. p50/p95/p99 latency, requests per second,
+   process CPU and heap after full GC all require a load generator and a profiler against
+   a running server. The procedure is documented in the README; the results are not in
+   this document, and the Phase 5 objectives that asked for them are met by the procedure
+   rather than by a figure.
+2. **Pool starvation is unmeasured.** The `connection-timeout` fix from 20 000 ms to
+   3 000 ms is argued from the interaction with `placeOrder`'s 15-second transaction
+   timeout and Tomcat's 200 default workers. That argument is sound on the numbers and
+   it has not been demonstrated under a saturating load, which is the only condition in
+   which it does anything.
+3. **`reWriteBatchedInserts` is unmeasured.** It should turn a 25-line basket's inserts
+   from 25 driver round trips into one, and the mechanism is documented in the pgjdbc
+   driver. No before/after was taken, and the seeded baskets here are three lines.
+4. **The event pool has never been saturated.** `CallerRunsPolicy` and the 1 000-deep
+   queue are sized by argument, not by observation. What actually happens when the audit
+   store is slow and the queue fills — how much back-pressure reaches the request
+   threads, and how fast — is untested.
+5. **Cluster behaviour is out of scope by construction.** The limiter and the analytics
+   counters are per-instance. Behind three replicas a client gets three times its
+   configured allowance and the counters read a third of the traffic. Both are documented
+   in the classes; neither is measured, because measuring it needs a deployment this
+   project does not have.
+6. **The 95 ms BCrypt cost is still there.** Fourth phase running. It remains larger than
+   every wall-time improvement in this section added together, and Phase 5 did not touch
+   it either.
+
+That last point has now been the conclusion of four consecutive phases, and it has
+earned a sharper statement than "the dominant cost is rarely the query". The dominant
+cost in this system is **authentication, performed from scratch on every single
+request** — and the thing Phase 5 built that comes closest to addressing it is not any
+of the optimisations above. It is the rate limiter, which does not make authentication
+cheaper but does put a hard ceiling on how many times an attacker can make the server
+pay for it.

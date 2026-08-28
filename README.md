@@ -118,7 +118,7 @@ src/main/java/rw/smart/ecommerce/
 ├── EcommerceApplication.java
 ├── config/                    -- application wiring
 │   ├── CacheConfig            -- Caffeine caches, sized per staleness tolerance
-│   ├── AsyncConfig            -- bounded executor for access logging
+│   ├── AsyncConfig            -- the three bounded executors, sized on the connection budget
 │   ├── MongoConfig            -- hand-wired mongodb-driver-sync client
 │   ├── MongoSettings          -- app.mongo.* binding
 │   ├── OpenApiConfig          -- document metadata + basicAuth scheme
@@ -140,8 +140,19 @@ src/main/java/rw/smart/ecommerce/
 │   │                             OAuth2SecurityConfig (conditional chain)
 │   ├── mfa/                   -- @EnableMultiFactorAuthentication + the config it imports,
 │   │                             MfaAuthenticationFilter, MfaService (TOTP), MfaSessionState
+│   ├── ratelimit/             -- RateLimitFilter (registered AHEAD of every security chain),
+│   │                             RateLimitRegistry (bucket map + LongAdder counters),
+│   │                             RateLimitTier, RateLimitProperties, RateLimitConfig
 │   └── audit/                 -- SecurityEvent + Mongo repository, publisher, writer,
 │                                 listener, ADMIN read endpoint
+├── core/event/                -- the order lifecycle as events, not as steps
+│   ├── OrderCreatedEvent, OrderStatusChangedEvent, ProductStockLowEvent
+│   │                          -- immutable records of scalars; never a JPA entity,
+│   │                             because listeners run after the session has closed
+│   └── listener/              -- notification, audit, analytics: all @Async and all
+│                                 @TransactionalEventListener(AFTER_COMMIT)
+├── core/analytics/            -- SalesAnalyticsService (ConcurrentHashMap + LongAdder),
+│                                 SalesSnapshot, admin-only controller
 ├── core/<feature>/            -- auth, ui, user, category, product, inventory, order,
 │                                 review, log, audit, report
 │   ├── model/                 -- JPA entities (or Mongo documents for review/log)
@@ -1119,6 +1130,285 @@ products both return 409 rather than surfacing a foreign-key violation.
 All of the above is asserted by `OrderTransactionRollbackTest` against a real database —
 see [Build and test](#build-and-test).
 
+
+---
+
+## Concurrency and throttling
+
+Phase 5. Three things: work the customer no longer waits for, a pool sized on purpose,
+and a ceiling on how fast anyone can ask.
+
+### Side effects are events, not steps in the checkout
+
+Placing an order used to mean the request thread did four things: write the order, write
+an audit record, send a confirmation, update a counter. Only the first is what the
+customer is waiting for, and only the first has any business being inside the checkout
+transaction — an unreachable MongoDB should not be able to fail an order.
+
+`OrderServiceImpl` now publishes three immutable events and returns:
+
+| Event | Published from | Listeners |
+|---|---|---|
+| `OrderCreatedEvent` | `placeOrder`, after `save` | notification, audit, analytics |
+| `OrderStatusChangedEvent` | `updateStatus` | notification, audit, analytics |
+| `ProductStockLowEvent` | `placeOrder`, one batched query per basket | audit, analytics |
+
+Every listener is `@Async(EVENT_EXECUTOR)` **and**
+`@TransactionalEventListener(phase = AFTER_COMMIT)`, and both halves are load bearing:
+
+- **`AFTER_COMMIT` buys correctness.** A plain `@EventListener` fires synchronously
+  *inside* the publisher's transaction, so a confirmation would be sent for an order that
+  a constraint violation at flush, a later line failing its reservation, or the 15-second
+  checkout timeout then rolls back. `AFTER_COMMIT` fires only if the commit succeeded.
+- **`@Async` buys the latency.** `AFTER_COMMIT` alone still runs on the request thread,
+  after commit but before the response is written, so the customer still waits.
+
+Two consequences of that pairing are handled rather than discovered. The listeners run
+with **no transaction and no session** — the async hand-off leaves the transactional
+context entirely — which is why every event is an immutable record of scalars rather than
+a JPA entity; a lazy association touched on another thread after the session closed
+throws, and does so non-deterministically. And an exception has **nowhere to propagate**,
+because the request returned before the listener ran, so each listener catches its own
+and `AsyncConfig` registers an `AsyncUncaughtExceptionHandler` as the backstop.
+
+Delivery is **at-most-once and in-process**. A JVM that dies between commit and listener
+loses the side effect. Acceptable for a confirmation, a counter and a lifecycle log; not
+acceptable for anything that moves money, which would need a transactional outbox or a
+broker.
+
+### Three thread pools, separated by rejection policy
+
+Not by thread count — by what should happen when the queue fills.
+
+| Pool | Core | Max | Queue | On overflow | Work |
+|---|---:|---:|---:|---|---|
+| `accessLogExecutor` | 2 | 4 | 500 | **discard** | monitoring writes to MongoDB |
+| `eventExecutor` | 4 | 8 | 1 000 | **CallerRuns** | order notification, audit, analytics |
+| `reportExecutor` | 4 | 8 | 50 | **CallerRuns** | parallel report fan-out |
+
+Discarding is right for a log line — if monitoring cannot keep up, lose observations, not
+orders. It is wrong for an audit record, so the event pool applies back-pressure instead:
+the submitting thread runs the task itself, which slows intake and lets the pool drain.
+Because these events fire after commit, that costs one response some latency and puts no
+order at risk.
+
+The sizes come from the **connection budget**, not from `availableProcessors()`:
+
+| Consumer | Max JDBC connections |
+|---|---:|
+| `reportExecutor` | 8 |
+| `eventExecutor` — listeners touch MongoDB and heap only | 0 |
+| `accessLogExecutor` — MongoDB only | 0 |
+| **left for Tomcat workers** (prod pool of 20) | **12** |
+
+"Listeners take no JDBC connection" is a design constraint, not an observation. It is why
+the low-stock check runs as one batched query inside the checkout transaction rather than
+in the listener, and any future listener that needs the database has to redo this
+arithmetic first.
+
+Every queue is finite. `ThreadPoolTaskExecutor` defaults to `Integer.MAX_VALUE`, which
+means the pool never grows past core size, `maxPoolSize` is dead configuration, and the
+rejection policy is unreachable. `AsyncConfig.getAsyncExecutor()` returns `null` on
+purpose: naming a default would let an un-qualified `@Async` silently work, and silently
+work is how a task lands on the wrong pool.
+
+### The dashboard is one call, six concurrent queries
+
+```
+GET /api/v1/reports/dashboard?from=2026-07-01&to=2026-07-31
+```
+
+Six independent aggregates that an operator previously fetched with six sequential HTTP
+calls. `CompletableFuture.supplyAsync` on `reportExecutor`, joined with `allOf`.
+
+Never `ForkJoinPool.commonPool()`, which is what `supplyAsync` uses with no executor: it
+is sized `availableProcessors() - 1`, shared with every parallel stream in the JVM, and
+built for non-blocking CPU work. Parking six threads there on blocking JDBC starves
+everything else in the process.
+
+A panel whose query failed comes back empty with `partial: true` rather than failing the
+whole call — a fan-out has six ways to fail instead of one, and refusing the page because
+one panel timed out would make it worse than the six calls it replaces.
+
+Measured at **1.4–2.4× faster on a cold cache**, and on a warm cache somewhere between
+1.5× faster and *slower* — see
+[§12.6](docs/performance-report.md#126-d-and-e--the-dashboard-fan-out-including-where-it-loses)
+for the run where the fan-out lost, and why that bounds the optimisation rather than
+undermining it.
+
+Parallel streams are deliberately **not** used anywhere. The candidate sites are DTO
+mapping loops over at most a few hundred elements, where the fork and merge cost more
+than the mapping — and they would run on the same common pool this design keeps clear.
+
+### Rate limiting
+
+Bucket4j token buckets in a servlet filter registered at
+`SecurityFilterProperties.DEFAULT_FILTER_ORDER - 10` — **ahead of all four security filter
+chains**. A limiter that authenticates before deciding has already spent the resource it
+protects: a login flood would cost one BCrypt verification per attempt, which is the
+denial of service the limit exists to prevent. At ~320–380 ns per permitted request
+against a ~95 ms authentication, that trade is not close.
+
+| Tier | Paths | Limit | Refill |
+|---|---|---:|---|
+| `AUTHENTICATION` | `/api/v1/auth/login`, `/refresh`, `/api/v1/session/login`, `/login`, `/mfa/**` | 5 / min | intervally |
+| `PUBLIC_READ` | `GET`/`QUERY` on `/products/**`, `/categories/**`, `/reviews/**` | 100 / min | greedy |
+| `REPORTING` | `/api/v1/reports/**`, `/api/v1/analytics/**` | 30 / min | greedy |
+| `MUTATION` | everything else under `/api/**` | 60 / min | greedy |
+| *exempt* | `/actuator/health/**`, `/error`, `/swagger-ui/**`, `/v3/api-docs/**`, `/graphiql/**` | — | — |
+
+**Intervally for authentication, greedy for the rest.** Greedy refill drips one token
+every twelve seconds, which a patient attacker rides indefinitely with no visible
+boundary; intervally releases the batch on the minute, which gives a discrete window and
+makes `Retry-After` an honest number. For ordinary browsing greedy is the kinder choice —
+a client that empties its bucket at second five resumes at second six rather than
+stalling until the top of the minute.
+
+Health probes are exempt, and that entry is load bearing: rate-limiting a liveness probe
+gets the pod restarted under exactly the load the limiter was protecting it from.
+
+Refusals return **429** in the same envelope as every other endpoint, with `Retry-After`
+rounded up and floored at one. `X-RateLimit-Limit` and `X-RateLimit-Remaining` are on
+*every* response, allowed or refused, so a client can pace itself instead of discovering
+the limit by hitting it.
+
+```json
+{
+  "status": 429,
+  "message": "Rate limit exceeded for this endpoint. Retry in 47 second(s).",
+  "data": null
+}
+```
+
+**Two limitations, stated rather than hidden.**
+
+Running before authentication means there is no `SecurityContext`, so the key is the
+**source address and never the principal**. Reading the bearer token's `sub` claim without
+verifying its signature was considered and rejected — the claim is attacker-controlled, so
+rotating it mints unlimited buckets. The consequence is that everyone behind one corporate
+NAT or a mobile carrier's CGNAT shares a bucket, which is why public reads get 100/min
+rather than the 20 one person needs. `X-Forwarded-For` is honoured only when
+`app.ratelimit.trust-forwarded-for=true`, default off, because it is a header the client
+sets.
+
+And the limiter is **per-instance**. Behind three replicas a client gets three times its
+configured allowance. Cluster-wide enforcement needs shared state; Bucket4j has Redis and
+Hazelcast back-ends for it, and neither is in this project's dependency set.
+
+### Thread-safe structures, chosen per field
+
+| Where | Structure | Why this one |
+|---|---|---|
+| `SalesAnalyticsService` — units and revenue per product | `ConcurrentHashMap<Long, LongAdder>` | `computeIfAbsent` is an atomic get-or-create; a get-then-put race would let two threads each build an adder and one overwrite the other |
+| — order and revenue totals | `LongAdder` | written per order, read per dashboard: **11× faster than `AtomicLong`** under 16 threads ([§12.3](docs/performance-report.md#123-a-and-b--the-counter-and-why-it-is-not-an-atomiclong)) |
+| — revenue amounts | cents in a `long` | `BigDecimal` is immutable and can only be accumulated through a CAS retry loop that degenerates under contention |
+| — low-stock gauge | `AtomicInteger` | read about as often as written, so a single word beats striping and summing |
+| `RateLimitRegistry` — buckets | `ConcurrentHashMap` + scheduled sweep | O(1) on every request; bounded twice, over time by the sweep and at any instant by a client ceiling |
+| — permit/reject counters | `LongAdder` | same write-heavy, read-rare profile |
+| `TokenBlacklistService` — revoked jti | `ConcurrentHashMap` + scheduled sweep | Phase 4; the pattern the limiter reuses |
+
+A `ReentrantReadWriteLock` around a plain `HashMap` was considered for both maps and
+rejected in both: readers would take a lock they do not need, and every
+first-request-from-a-new-key would serialise behind one exclusive writer. A read-write
+lock earns its place when the guarded structure has *no* concurrent variant.
+
+The bucket registry is bounded twice on purpose. The sweep bounds it over time; the
+`max-tracked-clients` ceiling bounds it at any instant, for the case where addresses
+arrive faster than the sweep runs — an unbounded version is a memory-exhaustion bug with
+an attacker-controlled growth rate, since rotating source addresses is free. On reaching
+the ceiling the filter **fails closed**: a limiter that stops limiting exactly when it is
+under attack is not a limiter.
+
+### Live counters
+
+```
+GET    /api/v1/analytics                 # orders, revenue, top products, since a timestamp
+GET    /api/v1/analytics/rate-limits     # permitted/rejected per tier, registry occupancy
+DELETE /api/v1/analytics                 # start a new measurement window
+```
+
+Admin only, and deliberately **not** under `/api/v1/reports`. Those numbers are read from
+the order history and are authoritative; these are in-heap, per-instance and lost on
+restart. Serving both under one path would invite a reader to treat them as
+interchangeable.
+
+---
+
+## Load testing and profiling
+
+The measurements in [§12](docs/performance-report.md#12-phase-5--concurrency-connection-pooling-and-throttling)
+come from an in-process harness, which by construction cannot produce a throughput figure
+or a latency percentile. This is the procedure for those.
+
+### Run the server with a flight recording
+
+```bash
+./mvnw -o spring-boot:run -Dspring-boot.run.jvmArguments="-XX:StartFlightRecording=duration=300s,filename=phase5.jfr,settings=profile"
+```
+
+JFR costs about 1 % and can stay on for the whole run, which is the only reason a
+profiler's numbers are worth anything under load — a sampling profiler heavy enough to
+change the timing is measuring itself.
+
+Open `phase5.jfr` in JDK Mission Control. Four views carry the weight:
+
+| View | What it should show |
+|---|---|
+| Hot Threads | `event-` and `report-` threads doing the work; Tomcat workers idle between requests |
+| Java Monitor Blocked | nothing on the counter paths — that is the `LongAdder` claim, falsified if contention appears |
+| Allocation profile | the bucket registry flat, not growing with request count |
+| Heap after full GC | the memory footprint before against after |
+
+VisualVM attaches live for the interactive pass: the Threads tab shows pool size tracking
+queue depth, and the MBeans tab reads Hikari's pool gauges directly.
+
+### Generate load
+
+Three concurrent groups, so the tiers are exercised against each other rather than one at
+a time: catalogue browsers on `GET /api/v1/products`, checkout users on
+`POST /api/v1/orders`, and operators on `GET /api/v1/reports/dashboard`.
+
+Warm up for **60 seconds before recording anything**, and discard it. C2 compilation and
+the connection pool filling both happen in that window, and a run that includes them
+measures the JVM starting rather than the application serving — the single most common way
+an optimisation appears as a regression.
+
+### Read the metrics
+
+Enable them in `application-dev.properties` (already set — see *Phase 5 connection pool
+and thread pools*), then:
+
+```bash
+curl -s localhost:8080/actuator/metrics/hikaricp.connections.pending
+```
+
+| Metric | Reads as |
+|---|---|
+| `hikaricp.connections.pending` | threads queued for a connection; a non-zero peak means the pool is the bottleneck |
+| `hikaricp.connections.acquire` | how long borrowing takes; approaching `connection-timeout` means saturation |
+| `executor.queued` | event-pool backlog; sustained growth means `CallerRunsPolicy` is about to bite |
+| `executor.active` | how much of each pool is in use |
+
+And for the application's own view, `GET /api/v1/analytics/rate-limits` gives permitted
+and rejected counts per tier, plus how close the bucket registry is to its ceiling.
+`DELETE /api/v1/analytics` resets both those and the sales counters, which is how a
+benchmark window is started cleanly.
+
+### Compare against a baseline
+
+There is no `baseline` profile that switches Phase 5 off wholesale, and one would be
+misleading if there were — `AFTER_COMMIT` is a correctness property, not a toggle. What
+can be turned off individually, for an A/B run:
+
+```properties
+app.ratelimit.enabled=false
+app.async.event.core-size=1
+app.async.event.max-size=1
+```
+
+Comparing against a pre-Phase-5 build means checking out the merge commit before
+`feature/async-events` and running the same load against it.
+
 ---
 
 ## Performance
@@ -1137,6 +1427,12 @@ see [Build and test](#build-and-test).
 | Async access logging | `AccessLogServiceImpl` | MongoDB write off the request thread |
 | Connection pooling | HikariCP | removed the ~96 ms per-call connect cost measured in Phase 1 |
 | Response compression | `server.compression` | JSON catalogue pages |
+| Async event listeners | `core/event/listener/*` | order side effects off the request thread: **24–50 µs → 4–8 µs** on localhost, and one network round trip fewer wherever the stores are remote |
+| Fixed-size pool | `minimum-idle = maximum-pool-size` | a cold connect is **49–71 ms**; from a warm pool it is **15–26 µs** |
+| `reWriteBatchedInserts` | pgjdbc datasource property | completes `hibernate.jdbc.batch_size`: a 25-line basket goes from 25 driver round trips to 1 |
+| Parallel report fan-out | `ReportServiceImpl.dashboard` | six aggregates, cold cache: **1.4–2.4× faster** (and slower once on a warm cache — see §12.6) |
+| `LongAdder` counters | `SalesAnalyticsService`, `RateLimitRegistry` | **11× faster than `AtomicLong`**, 41–48× faster than a monitor, under 16 threads |
+| Bucket4j throttling | `RateLimitFilter`, ahead of the security chain | **320–380 ns** per permitted request, against a ~95 ms authentication it can now cap at 5/min |
 
 Catalogue caches are correct **by eviction** — every path that moves stock evicts the
 product cache, since a cached product carries a stock figure. Sales reports are correct
@@ -1151,7 +1447,15 @@ violation at flush would leave a value cached that the database rejected.
 
 Full measurements — including the negative results and one measurement that had to be
 discarded for being invalid — are in
-[docs/performance-report.md](docs/performance-report.md), section 11.
+[docs/performance-report.md](docs/performance-report.md), sections 11 (persistence and
+caching) and 12 (concurrency, pooling and throttling).
+
+Two things the Phase 5 figures above are **not**. They are not throughput or percentile
+numbers: every one comes from an in-process JUnit harness, and the procedure for the
+load-test figures is under [Load testing and profiling](#load-testing-and-profiling).
+And the async and fan-out wins are measured against localhost PostgreSQL and MongoDB,
+which is the best case for the *unoptimised* side — a managed store in another
+availability zone makes both saving far larger, not smaller.
 
 ---
 
@@ -1449,14 +1753,26 @@ that omits `size`.
 
 ### Benchmarks
 
-The measurements in section 11 of the performance report come from a committed harness,
-skipped unless you ask for it:
+The measurements in the performance report come from committed harnesses, skipped unless
+you ask for them. Section 11:
 
 ```bash
 ./mvnw -o test -Dtest=Phase3BenchmarkTest,OrderPage*BenchmarkTest -Dbenchmark=true
 ```
 
-It seeds ~4 500 rows, prints a markdown table, and deletes what it created.
+Section 12:
+
+```bash
+./mvnw -o test -Dtest=Phase5BenchmarkTest -Dbenchmark=true
+```
+
+Each seeds its own rows, prints a markdown table, and deletes what it created. They are
+gated on `-Dbenchmark=true` rather than `@Disabled` because a disabled test cannot be run
+at all, and a benchmark nobody can re-run is a benchmark nobody should believe.
+
+`Phase5BenchmarkTest` needs **both** PostgreSQL and MongoDB reachable — the audit
+listener writes to the document store, and with it absent the side-effect measurement
+would be timing a connection failure.
 
 ---
 
@@ -1465,7 +1781,7 @@ It seeds ~4 500 rows, prints a markdown table, and deletes what it created.
 | | |
 |---|---|
 | [docs/project-implementation.md](docs/project-implementation.md) | how the code works and why, in plain language |
-| [docs/performance-report.md](docs/performance-report.md) | indexing study, application-layer measurements, REST vs GraphQL, and the Phase 3 persistence measurements |
+| [docs/performance-report.md](docs/performance-report.md) | indexing study, application-layer measurements, REST vs GraphQL, the Phase 3 persistence measurements, and the Phase 5 concurrency measurements |
 | [docs/sql/schema.sql](docs/sql/schema.sql) | Phase 1 DDL, still the reference for column shapes |
 | [docs/sql/migration-phase2.sql](docs/sql/migration-phase2.sql) | Phase 1 → Phase 2 schema migration |
 | [docs/sql/migration-phase3.sql](docs/sql/migration-phase3.sql) | Phase 2 → Phase 3: shortfall audit table and reporting indexes |
@@ -1507,9 +1823,12 @@ Recorded rather than hidden:
 7. **The Phase 3 indexes are unmeasured.** `migration-phase3.sql` adds eight, chosen from
    what the new queries filter and group on, but they have not been through the
    before/after protocol the Phase 1 study used.
-8. **No concurrency test.** The conditional decrement is argued to be race-free because
-   check and take are one statement, and there is a pessimistic lock behind it. Neither
-   claim is exercised under actual concurrent load.
+8. **The stock decrement still has no concurrency test.** Phase 5 added concurrent tests
+   for the two structures it introduced — `SalesAnalyticsServiceTest` runs sixteen threads
+   at the counters and `RateLimitFilterTest` does the same to the bucket registry — but
+   the checkout path is untouched by them. The conditional decrement is still argued to be
+   race-free because check and take are one statement, and there is still a pessimistic
+   lock behind it, and neither claim is exercised under actual concurrent load.
 9. **Dev and test database passwords still live in the git-ignored `.properties` files.**
    Nothing in the repository is a credential any more, but that is enforced by the ignore
    rule rather than by the files being safe. `prod` already reads `${DB_PASSWORD}` from the
@@ -1525,13 +1844,36 @@ Recorded rather than hidden:
    covered is the wiring: no test asserts that `GET /api/v1/orders/{id}` actually answers
    403 to a stranger. A correct rule attached to the wrong method would pass everything
    here.
-12. **No login rate limiting.** `POST /api/v1/auth/login` records every failure to the
-    audit trail, which makes credential stuffing *visible* after the fact, but nothing
-    slows an attempt down while it is happening. The recorded client IP is the input a
-    limiter would need; there is no limiter.
+12. ~~**No login rate limiting.**~~ **Closed in Phase 5.** `RateLimitFilter` caps
+    `POST /api/v1/auth/login` at five attempts a minute per source address, ahead of the
+    security chain so a refused attempt costs no BCrypt verification. Two residual
+    weaknesses replace it, both documented under
+    [Rate limiting](#rate-limiting): the key is the source address rather than the
+    principal, so a shared NAT shares a bucket; and the buckets are per-instance, so
+    behind *n* replicas the effective allowance is *n* × 5 a minute.
 13. **`MethodLoggingAspectTest` is intermittently flaky.** It streams over Logback
     `ListAppender`'s plain `ArrayList` while the async access-log and security-event
     threads are still appending to it, so a full-suite run occasionally fails with a
     `ConcurrentModificationException` raised inside the test's own assertion helper — not
     in the aspect. It passes in isolation and on re-run. The fix is to copy the list
     under a lock before asserting on it.
+14. **Order side effects are at-most-once.** The `AFTER_COMMIT` listeners run in-process,
+    so a JVM that dies between commit and listener loses the confirmation, the audit line
+    and the counter update, with nothing to recover them from. That is acceptable for what
+    they currently do and would not be for anything that moves money. At-least-once needs a
+    transactional outbox drained by a poller, or a broker.
+15. **The event pool has never been saturated.** `CallerRunsPolicy` and the 1 000-deep
+    queue are sized by the argument in `AsyncConfig`, not by observation. What actually
+    happens when MongoDB is slow and the queue fills — how much back-pressure reaches the
+    request threads, and how quickly — is untested.
+16. **No load-test figures exist yet.** Section 12 of the performance report measures what
+    an in-process harness can measure, and says so. Throughput, p95/p99 latency, CPU and
+    heap under concurrent load are documented as a *procedure* under
+    [Load testing and profiling](#load-testing-and-profiling) and have not been run.
+17. **`reWriteBatchedInserts` is unmeasured.** The mechanism is documented by the pgjdbc
+    driver and the reasoning is sound, but no before/after was taken — and the benchmark's
+    own baskets are three lines, which is too small to show it.
+18. **Live analytics are per-instance and lost on restart.** `SalesAnalyticsService` is an
+    operational view, not an accounting record, and `/api/v1/analytics` says so in its own
+    description. Behind several replicas each reports only its own share. The authoritative
+    figures are the `/api/v1/reports` aggregates, which read the order history.
