@@ -15,6 +15,7 @@ import rw.smart.ecommerce.core.report.dto.ReportDtos.CategoryRevenueResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.CategorySummaryResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.CustomerSpendResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.DailySalesResponse;
+import rw.smart.ecommerce.core.report.dto.ReportDtos.DashboardResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.MissedDemandResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.OrderStatusResponse;
 import rw.smart.ecommerce.core.report.dto.ReportDtos.StockShareResponse;
@@ -151,5 +152,37 @@ public class ReportController {
 
         List<CustomerSpendResponse> report = reportService.lapsedCustomers(since, limit);
         return ResponseEntity.ok(StandardResponse.ok(report.size() + " lapsed customer(s)", report));
+    }
+
+    /**
+     * The five headline panels in one call.
+     *
+     * This replaces five sequential round trips from the browser with one, and
+     * the five database queries behind it run concurrently rather than in
+     * sequence — so the saving is both a network one and a database one. See
+     * {@code ReportServiceImpl.dashboard}.
+     *
+     * A panel whose query failed comes back empty with {@code partial} set,
+     * rather than the whole call failing. Five ways to fail instead of one is
+     * the cost of a fan-out, and refusing the page because one panel timed out
+     * would make it less useful than the five calls it replaces.
+     */
+    @Operation(summary = "Every headline report in one call",
+            description = "Revenue, daily sales, status breakdown, top products, category revenue and "
+                    + "top customers, resolved concurrently. `elapsedMs` is the server-side wall time "
+                    + "and `partial` is true if any panel failed and was rendered empty.")
+    @GetMapping("/dashboard")
+    public ResponseEntity<StandardResponse<DashboardResponse>> dashboard(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) Integer limit) {
+
+        DashboardResponse dashboard = reportService.dashboard(from, to, limit);
+
+        String message = dashboard.partial()
+                ? "Dashboard assembled in " + dashboard.elapsedMs() + " ms, with at least one panel unavailable"
+                : "Dashboard assembled in " + dashboard.elapsedMs() + " ms";
+
+        return ResponseEntity.ok(StandardResponse.ok(message, dashboard));
     }
 }

@@ -1,6 +1,6 @@
 package rw.smart.ecommerce.security.ratelimit;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -57,10 +57,10 @@ public class RateLimitConfig {
 
     @Bean
     public FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(
-            RateLimitRegistry registry, RateLimitProperties properties, ObjectMapper objectMapper) {
+            RateLimitRegistry registry, RateLimitProperties properties, JsonMapper jsonMapper) {
 
         FilterRegistrationBean<RateLimitFilter> registration =
-                new FilterRegistrationBean<>(new RateLimitFilter(registry, properties, objectMapper));
+                new FilterRegistrationBean<>(new RateLimitFilter(registry, properties, jsonMapper));
 
         registration.addUrlPatterns("/*");
         registration.setOrder(RATE_LIMIT_FILTER_ORDER);
