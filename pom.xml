@@ -33,6 +33,7 @@
 		<junit.version>6.0.3</junit.version>
 		<mockito.version>5.20.0</mockito.version>
 		<mongodb.version>5.6.5</mongodb.version>
+		<bucket4j.version>8.19.0</bucket4j.version>
 		<!-- springdoc 3.x is the line built against Spring Boot 4 / Framework 7;
 		     the 2.x line targets Boot 3 and will not start here. -->
 		<springdoc.version>3.0.0</springdoc.version>
@@ -134,6 +135,20 @@
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
 			<version>${springdoc.version}</version>
+		</dependency>
+		<!-- Token-bucket rate limiting.
+		     bucket4j_jdk17-core, not the legacy bucket4j-core: since 8.10 the
+		     project publishes one artifact per baseline JDK, and the jdk17 line
+		     is the one compiled for a Java 17+ runtime. Picking the old
+		     coordinate here would resolve an artifact frozen at 8.9.
+		     Core only. The distributed back-ends (Redis, Hazelcast, Ignite) are
+		     separate artifacts and none of them is in scope - the limiter here is
+		     per-instance in-memory, and RateLimitRegistry says plainly what that
+		     costs behind more than one replica. -->
+		<dependency>
+			<groupId>com.bucket4j</groupId>
+			<artifactId>bucket4j_jdk17-core</artifactId>
+			<version>${bucket4j.version}</version>
 		</dependency>
 
 		<dependency>
