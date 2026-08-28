@@ -30,6 +30,18 @@ public class MongoSettings {
      */
     private String securityEventCollection = "security_events";
 
+    /**
+     * The order audit trail written by the asynchronous event listeners.
+     *
+     * Here rather than in PostgreSQL for the same reason the access log is:
+     * append-only, read by time range and by order, and of no interest to any
+     * join. It is also here for a second reason specific to Phase 5 — the event
+     * executor is sized on the promise that its tasks take no JDBC connection,
+     * and MongoDB has its own driver pool, so this write costs the relational
+     * pool nothing however saturated the event queue gets.
+     */
+    private String orderAuditCollection = "order_audit";
+
     /** Kept short so an absent server fails fast instead of stalling a request. */
     private long serverSelectionTimeoutMs = 1500;
 }

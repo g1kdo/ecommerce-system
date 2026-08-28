@@ -2,6 +2,8 @@ package rw.smart.ecommerce.core.order.service.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.cache.annotation.CacheEvict;
@@ -11,6 +13,10 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import rw.smart.ecommerce.config.CacheConfig;
 import rw.smart.ecommerce.core.audit.service.CheckoutAuditService;
+import rw.smart.ecommerce.core.event.OrderCreatedEvent;
+import rw.smart.ecommerce.core.event.OrderStatusChangedEvent;
+import rw.smart.ecommerce.core.event.ProductStockLowEvent;
+import rw.smart.ecommerce.core.inventory.dao.projection.StockLevel;
 import rw.smart.ecommerce.core.inventory.model.Inventory;
 import rw.smart.ecommerce.utils.pagination.PaginationSupport;
 import rw.smart.ecommerce.core.order.model.Order;
@@ -31,6 +37,7 @@ import rw.smart.ecommerce.utils.exceptions.InsufficientStockException;
 import rw.smart.ecommerce.utils.exceptions.InvalidInputException;
 import rw.smart.ecommerce.utils.exceptions.ResourceNotFoundException;
 
+import java.time.Instant;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -66,6 +73,22 @@ public class OrderServiceImpl implements OrderService {
     private final InventoryRepository inventoryRepository;
     private final CheckoutAuditService checkoutAudit;
     private final PaginationSupport pagination;
+
+    /**
+     * Publishes the order side effects. Injected rather than obtained from
+     * {@code ApplicationContextAware} so this class keeps no reference to the
+     * container and stays constructible in a unit test with a mock.
+     */
+    private final ApplicationEventPublisher events;
+
+    /**
+     * A product at or below this level after a checkout raises a
+     * {@link ProductStockLowEvent}. Configured rather than constant because the
+     * right value is a business decision about lead times, not a property of the
+     * code.
+     */
+    @Value("${app.inventory.low-stock-threshold:10}")
+    private final int lowStockThreshold;
 
     /**
      * The one place in the system that genuinely needs ACID guarantees: pricing
@@ -142,6 +165,15 @@ public class OrderServiceImpl implements OrderService {
         Order saved = orderRepository.save(order);
 
         log.info("Order {} placed by user {} for {}", saved.getId(), user.getId(), saved.getTotalAmount());
+
+        // Published inside the transaction, delivered after it commits. The
+        // snapshot is taken here, while the entity graph is still attached and
+        // every association can be walked without a lazy-load failure; the
+        // listeners are @TransactionalEventListener(AFTER_COMMIT), so nothing
+        // they do can be triggered by a checkout that then rolls back.
+        events.publishEvent(OrderCreatedEvent.from(saved));
+        publishLowStockWarnings(order.getItems().stream().map(item -> item.getProduct().getId()).toList());
+
         return OrderResponse.from(saved);
     }
 
@@ -237,7 +269,54 @@ public class OrderServiceImpl implements OrderService {
             log.info("Order {} cancelled; stock returned for {} line(s)", id, items.size());
         }
 
+        events.publishEvent(new OrderStatusChangedEvent(
+                id,
+                order.getUser().getId(),
+                order.getUser().getEmail(),
+                current,
+                status,
+                order.getTotalAmount(),
+                items.size(),
+                Instant.now()));
+
         return response;
+    }
+
+    /**
+     * Raises one {@link ProductStockLowEvent} per product this order left at or
+     * below the reorder threshold.
+     *
+     * <h4>Why one query and not one per line</h4>
+     *
+     * The alternative — reading each product's inventory row after its decrement
+     * — turns a fixed cost into a per-line one, on the hot path, for a warning
+     * that is almost always absent. A single {@code IN} predicate answers the
+     * whole basket from the index and usually returns nothing.
+     *
+     * <h4>Why the failure is swallowed</h4>
+     *
+     * Same reasoning as {@code auditShortfall}: the order is real and the
+     * customer is waiting. A reorder warning that could not be computed is worth
+     * a log line, not a failed checkout — and unlike the shortfall audit this one
+     * runs on the success path, so an exception escaping here would roll back an
+     * order that was otherwise complete.
+     */
+    private void publishLowStockWarnings(List<Long> productIds) {
+        if (productIds.isEmpty()) return;
+
+        try {
+            for (StockLevel level : inventoryRepository.findLowStockAmong(productIds, lowStockThreshold)) {
+                events.publishEvent(new ProductStockLowEvent(
+                        level.getProductId(),
+                        level.getProductName(),
+                        level.getQuantity(),
+                        lowStockThreshold,
+                        Instant.now()));
+            }
+        } catch (RuntimeException e) {
+            log.warn("Low-stock check could not be completed for {} product(s): {}",
+                    productIds.size(), e.getMessage());
+        }
     }
 
     /**
