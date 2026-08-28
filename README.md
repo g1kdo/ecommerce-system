@@ -1233,6 +1233,145 @@ spring.jpa.properties.hibernate.session.events.log.LOG_QUERIES_SLOWER_THAN_MS=50
 logging.level.org.hibernate.SQL_SLOW=WARN
 ```
 
+### Phase 5 connection pool and thread pools
+
+Same convention as above: the files are git-ignored, so this is the reviewable copy.
+
+`application.properties` (shared) — the pool becomes **fixed-size** and the acquisition
+timeout comes down:
+
+```properties
+spring.datasource.hikari.pool-name=ecommerce-pool
+spring.datasource.hikari.maximum-pool-size=10
+spring.datasource.hikari.minimum-idle=10
+spring.datasource.hikari.connection-timeout=3000
+spring.datasource.hikari.max-lifetime=1800000
+spring.datasource.hikari.keepalive-time=300000
+spring.datasource.hikari.validation-timeout=2000
+spring.datasource.hikari.leak-detection-threshold=30000
+spring.datasource.hikari.data-source-properties.reWriteBatchedInserts=true
+```
+
+**`maximum-pool-size`.** The PostgreSQL formula is
+`((core_count × 2) + effective_spindle_count)`, and the `core_count` in it is the
+**database server's**, not the application's — the pool exists to keep the database
+optimally busy, not to hand every request thread a connection. A two-core managed
+instance on SSD gives `(2×2)+1 = 5`; an eight-core one gives `(8×2)+1 = 17`. Ten is the
+middle of that range and right for a local server; prod overrides it.
+
+**`minimum-idle` equal to `maximum-pool-size`.** A variable pool is a pessimisation
+under bursty load: it shrinks during a lull and re-pays a TCP handshake plus a
+PostgreSQL backend fork — measured at ~96 ms per connect in this project's Phase 1
+report — on the first request of the next burst. A fixed pool pays it once at startup.
+The consequence is that `idle-timeout` becomes inert whenever the two are equal, which
+is why it appears only in the `test` profile.
+
+**`connection-timeout=3000`, down from 20 000. A bug fix, not a preference.**
+`OrderServiceImpl` declares `timeout = 15` seconds on the checkout transaction, so at
+20 000 a starved checkout could spend its entire transaction budget waiting for a
+connection it never received. And Tomcat's 200 default worker threads against a
+10-connection pool means most of them can be parked in that queue at once — saturation
+presented to users as a twenty-second stall across the whole application instead of a
+fast failure. Handing out an already-open pooled connection is sub-millisecond work;
+three seconds is three orders of magnitude of headroom, and anything slower means the
+pool is saturated, where shedding load is the correct response.
+
+**`max-lifetime` and `keepalive-time`** are the two halves of the same problem: a
+connection the pool believes is good that something in the middle has already closed.
+`max-lifetime` must be *shorter* than any connection reaper between here and the
+database — pgbouncer's `server_lifetime`, a load balancer's idle TCP reap, a firewall's
+NAT entry — so 30 minutes sits under the common 60-minute reaper with margin.
+`keepalive-time` covers the idle case, where a fixed pool holds ten connections open
+overnight and a NAT device silently drops the flows.
+
+**`leak-detection-threshold=30000`** is deliberately *longer* than the longest
+legitimate operation. Set below the 15-second checkout or a slow report it produces a
+false-positive stack trace on every one of them and gets ignored, which is worse than
+not having it.
+
+**`reWriteBatchedInserts`** is a pgjdbc setting, not a pool one, and it completes work
+Phase 3 left half done. `hibernate.jdbc.batch_size=25` batches at the JDBC API level,
+but the driver still transmits 25 separate `INSERT` messages unless this rewrites them
+into one multi-row statement. A 25-line basket goes from 25 round trips to one.
+
+Thread pools, also shared — the reasoning for every number is in `AsyncConfig`:
+
+```properties
+app.async.access-log.core-size=2
+app.async.access-log.max-size=4
+app.async.access-log.queue-capacity=500
+app.async.event.core-size=4
+app.async.event.max-size=8
+app.async.event.queue-capacity=1000
+app.async.event.shutdown-await-seconds=20
+app.async.report.core-size=4
+app.async.report.max-size=8
+app.async.report.queue-capacity=50
+app.inventory.low-stock-threshold=10
+app.analytics.top-product-limit=10
+```
+
+`application-prod.properties` — the pool stays fixed-size through one variable, so
+raising the maximum cannot silently leave the minimum behind:
+
+```properties
+spring.datasource.hikari.maximum-pool-size=${DB_POOL_SIZE:20}
+spring.datasource.hikari.minimum-idle=${DB_POOL_SIZE:20}
+spring.datasource.hikari.leak-detection-threshold=30000
+```
+
+The **connection budget** those twenty connections are expected to satisfy, written out
+so it can be re-checked whenever a pool size changes:
+
+| Consumer | Max connections |
+|---|---|
+| `reportExecutor` (the only background consumer) | 8 |
+| `eventExecutor` — listeners touch MongoDB and heap only | 0 |
+| `accessLogExecutor` — MongoDB only | 0 |
+| **left for Tomcat workers** | **12** |
+
+That "listeners take no JDBC connection" row is a design constraint, not an
+observation. It is why the low-stock check runs inside the checkout transaction rather
+than in the listener, and any future listener that needs the database has to redo this
+arithmetic first.
+
+`application-test.properties` — the one profile with a genuinely variable pool, because
+a test run is a long idle period punctuated by short bursts:
+
+```properties
+spring.datasource.hikari.maximum-pool-size=5
+spring.datasource.hikari.minimum-idle=1
+spring.datasource.hikari.idle-timeout=30000
+spring.datasource.hikari.connection-timeout=2000
+spring.datasource.hikari.validation-timeout=1000
+spring.datasource.hikari.leak-detection-threshold=0
+app.async.event.core-size=1
+app.async.event.max-size=2
+app.async.event.queue-capacity=100
+app.async.report.core-size=2
+app.async.report.max-size=2
+app.async.report.queue-capacity=20
+```
+
+Leak detection is **off** here: a debugger paused on a breakpoint inside a transaction
+trips it every time, and the resulting stack trace is noise. Pools are small and
+deterministic because the tests assert on what a listener did, not how fast.
+
+`application-dev.properties` — the pool is the shared one; only the observability
+differs:
+
+```properties
+logging.level.com.zaxxer.hikari.pool.HikariPool=DEBUG
+logging.level.com.zaxxer.hikari.HikariConfig=DEBUG
+management.metrics.enable.hikaricp=true
+management.metrics.enable.executor=true
+```
+
+`HikariPool` at `DEBUG` prints the pool census every thirty seconds — total, active,
+idle, waiting — which is the fastest way to see a leak or a starved pool while
+developing.
+
+
 ---
 
 ## Build and test
