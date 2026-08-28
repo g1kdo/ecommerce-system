@@ -11,6 +11,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import rw.smart.ecommerce.core.analytics.SalesAnalyticsService;
 import rw.smart.ecommerce.core.analytics.SalesSnapshot;
+import rw.smart.ecommerce.security.ratelimit.RateLimitRegistry;
+import rw.smart.ecommerce.security.ratelimit.RateLimitStats;
 import rw.smart.ecommerce.utils.response.StandardResponse;
 
 /**
@@ -33,6 +35,7 @@ import rw.smart.ecommerce.utils.response.StandardResponse;
 public class AnalyticsController {
 
     private final SalesAnalyticsService analytics;
+    private final RateLimitRegistry rateLimits;
 
     @Operation(summary = "Live sales counters for this instance",
             description = "In-memory, per-instance and reset on restart. For authoritative figures "
@@ -51,12 +54,35 @@ public class AnalyticsController {
      * resource rather than creating one, and expressing it as a verb in the path
      * is how a REST surface accumulates them.
      */
+    /**
+     * The limiter's own counters.
+     *
+     * Here rather than on the actuator because the interesting number —
+     * {@code trackedClients} approaching {@code maxTrackedClients} — is an
+     * operational signal that wants the same authorisation as the rest of this
+     * controller, and because it must not be reachable by whatever is being
+     * limited.
+     */
+    @Operation(summary = "Rate limiter counters",
+            description = "Permitted and rejected requests per tier, plus how close the bucket "
+                    + "registry is to its ceiling. Per-instance, like the limiter itself.")
+    @GetMapping("/rate-limits")
+    public ResponseEntity<StandardResponse<RateLimitStats>> rateLimits() {
+        RateLimitStats stats = rateLimits.stats();
+        return ResponseEntity.ok(StandardResponse.ok(
+                stats.trackedClients() + " client bucket(s) tracked", stats));
+    }
+
     @Operation(summary = "Reset the counters and start a new window",
             description = "Used between benchmark runs so a measurement is not polluted by warm-up traffic.")
     @DeleteMapping
     public ResponseEntity<StandardResponse<SalesSnapshot>> reset() {
         SalesSnapshot finalReading = analytics.snapshot();
         analytics.reset();
+        // The limiter's counters are reset with them: a benchmark that reports
+        // throughput without reporting how many requests were refused during the
+        // same window is reporting half the result.
+        rateLimits.clear();
         return ResponseEntity.ok(StandardResponse.ok(
                 "Counters reset; the returned snapshot is the window that just ended", finalReading));
     }
