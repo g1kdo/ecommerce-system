@@ -1,6 +1,6 @@
 package rw.smart.ecommerce.security.ratelimit;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -44,7 +44,7 @@ class RateLimitFilterTest {
         properties = new RateLimitProperties();
         properties.setEnabled(true);
         registry = new RateLimitRegistry(properties);
-        filter = new RateLimitFilter(registry, properties, new ObjectMapper());
+        filter = new RateLimitFilter(registry, properties, new JsonMapper());
     }
 
     private MockHttpServletResponse call(String method, String path, String clientIp) throws Exception {

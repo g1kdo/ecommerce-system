@@ -1,6 +1,6 @@
 package rw.smart.ecommerce.security.ratelimit;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import io.github.bucket4j.ConsumptionProbe;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -110,7 +110,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private final RateLimitRegistry registry;
     private final RateLimitProperties properties;
-    private final ObjectMapper objectMapper;
+
+    /**
+     * Jackson 3's {@code tools.jackson.databind.json.JsonMapper}, not Jackson 2's
+     * {@code com.fasterxml.jackson.databind.ObjectMapper}. Spring Boot 4 ships
+     * Jackson 3 and registers only the former; asking for the latter is a
+     * context that fails to start with "no qualifying bean", which is a confusing
+     * error to meet from a class that has nothing to do with serialisation
+     * configuration.
+     */
+    private final JsonMapper jsonMapper;
 
     /**
      * {@code shouldNotFilter} rather than an early return in
@@ -232,7 +241,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 HttpStatus.TOO_MANY_REQUESTS,
                 "Rate limit exceeded for this endpoint. Retry in " + retryAfterSeconds + " second(s).");
 
-        objectMapper.writeValue(response.getOutputStream(), body);
+        jsonMapper.writeValue(response.getOutputStream(), body);
 
         // INFO, not WARN. Under an actual flood this line is the flood, and a
         // limiter that fills the disk it is protecting has swapped one outage
